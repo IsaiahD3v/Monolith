@@ -92,6 +92,10 @@ spacing and colours. Leave it off and you'll never see any of it.
 The app is written in Swift with native macOS parts. Files, terminals, search
 and running code are handled by backend in [Blood](https://blood-lang.org)
 
+## architecture
+
+It uses Modular Split-Process Architecture :p
+
 
 ## Status
 
