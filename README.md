@@ -1,31 +1,41 @@
 
 
 
-
-# Monolith
-
-A code editor for that stays out of your way
-<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/270b2917-1b23-49fe-8046-c6abb579a0c4" />
-<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/8c2865a4-3cc1-4016-9747-d9bd4c3e2695" />
-<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/20ee3859-27a2-4b3b-b363-5d8afdeeba86" />
-<img width="379" height="293" alt="image" src="https://github.com/user-attachments/assets/dae250d5-e489-4829-8deb-50b406ceb790" />
-
-
+<h1 align="center"> Monolith </h1>
+<p align="center">
+  <img width="256" height="256" alt="Monolith Icon-iOS-Dark-1024@1x" src="https://github.com/user-attachments/assets/57eab85b-23ef-47d8-a290-9122b74f1b43" />
+</p>
 
 
 Monolith is a lightweight debloated code editor built with clean ui and agents in mind
 built on with [blood lang ](https://github.com/anomalyco/blood) the objective is to have
 it running while consuming the least system resources possible while providing minimaly
-decent UI.w
+decent UI. its also meant to stay out of your way.
+
+<p align="center">
+  <img width="2288" height="1112" alt="BloodBuilt" src="https://github.com/user-attachments/assets/0668d53d-dba0-4da5-8560-3fd35d2004d8" />
+</p>
+
+</div>
+
+
+Monolith is a lightweight code editor built with clean ui and agents in mind
+built with [blood lang ](https://github.com/anomalyco/blood) the objective is to have
+it running while consuming the least system resources possible while providing minimaly
+decent UI.
+
+<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/270b2917-1b23-49fe-8046-c6abb579a0c4" />
+<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/8c2865a4-3cc1-4016-9747-d9bd4c3e2695" />
+<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/20ee3859-27a2-4b3b-b363-5d8afdeeba86" />
+<img width="379" height="293" alt="image" src="https://github.com/user-attachments/assets/dae250d5-e489-4829-8deb-50b406ceb790" />
 
 differently than vscode zed and the nice jet brains IDES, Monolith is meant to be clean 
-with only the features one would need to do the job, so it doesnt require of you time 
-to set up things that might be a distraction.
+with only the features one would need to do the job, (simple ones) so it doesn't require 
+set up time that might be a distraction.
 
-Monolith was made for the opposite: 
-open a file, write code, run it, check the terminal, repeat. 
-It's for people who code for the joy of it, and for people who are
-still learning and don't need a cockpit or cockpilot to do it.
+Monolith was made for the idea of: 
+open a file -> write code -> run it -> repeat. 
+for people who don't need a cockpit or cockpilot to do it.
 
 ## The idea
 
@@ -35,6 +45,7 @@ still learning and don't need a cockpit or cockpilot to do it.
 - Calm. No tab clutter, no status bar, no notifications.
 - Only what helps. If a tool would get between you and the code, it stays out.
   thats under my own vision tho
+- Inspired on Apple Pages look-
 
 ## What it does
 
@@ -79,17 +90,20 @@ spacing and colours. Leave it off and you'll never see any of it.
 
 ## A few shortcuts
 
-    Cmd-O          Open a folder or file
-    Cmd-N          New file
-    Cmd-P          Open a file by name
-    Cmd-R          Run
-    Cmd-.          Stop
-    Ctrl-`         Show or hide the terminal
-    Cmd-Shift-F    Search in the folder
-    Cmd-Option-1   File tree
-    Cmd-Option-2   Coding agent
-    Cmd-Option-3   Looks
-    
+| Shortcut | Action |
+| :--- | :--- |
+| <kbd>Cmd</kbd> + <kbd>O</kbd> | Open a folder or file |
+| <kbd>Cmd</kbd> + <kbd>N</kbd> | New file |
+| <kbd>Cmd</kbd> + <kbd>P</kbd> | Open a file by name |
+| <kbd>Cmd</kbd> + <kbd>R</kbd> | Run |
+| <kbd>Cmd</kbd> + <kbd>.</kbd> | Stop |
+| <kbd>Ctrl</kbd> + <kbd>`</kbd> | Show or hide the terminal |
+| <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd> | Search in the folder |
+| <kbd>Cmd</kbd> + <kbd>Option</kbd> + <kbd>1</kbd> | File tree |
+| <kbd>Cmd</kbd> + <kbd>Option</kbd> + <kbd>2</kbd> | Coding agent |
+| <kbd>Cmd</kbd> + <kbd>Option</kbd> + <kbd>3</kbd> | Looks |
+
+
  I like command and option I dont like control.
  (different people have other needs so ill work on
   a bind-config method of my desired arctecure)
