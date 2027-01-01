@@ -96,6 +96,14 @@ and running code are handled by backend in [Blood](https://blood-lang.org)
 
 It uses Modular Split-Process Architecture :p
 
+## Third-party work
+
+- [SwiftTerm 1.21.0](https://github.com/migueldeicaza/SwiftTerm), MIT(draws the terminals)
+- [Blood 0.0.28](https://github.com/anomalyco/blood)
+- [OpenDyslexic Copyright(c) 2019-07-29 Abbie Gonzalez](https://github.com/antijingoist/opendyslexic)
+   names and the path when the dyslexic font is on. Licence: `Fonts/OpenDyslexic-LICENSE.txt`.
+- [OpenDyslexicMono](https://github.com/ryanoasis/nerd-fonts) code and terminals when the dyslexic font is on. Licence path: `Fonts/OpenDyslexicMono-LICENSE.txt`.
+
 
 ## Status
 
