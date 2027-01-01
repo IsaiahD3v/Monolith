@@ -1,0 +1,32 @@
+/// What the loop can be asked to do.
+namespace terminals
+
+/// What the host is asked to do. `request` makes one from a `term.*` request.
+priv enum Cmd {
+    Open { id: u64, what: Open },
+    /// `data` is still base64: a key press then fits inside the `str`, without heap.
+    Input { id: u64, term_id: str, data: str },
+    Resize { id: u64, term_id: str, cols: u64, rows: u64 },
+    Ack { id: u64, term_id: str, bytes: u64 },
+    Signal { id: u64, term_id: str, signal: pty.Signal },
+    Close { id: u64, term_id: str },
+    List { id: u64 },
+    /// The user's environment, from `user_env`. Terminals asked for earlier start now.
+    Env { env: Vec<(str, str)> },
+    /// Hang up every terminal, then end `run`. Has no answer.
+    Shutdown,
+}
+
+/// A terminal to open. An empty `command` is the user's login shell.
+pub struct Open {
+    pub cols: u64,
+    pub rows: u64,
+    pub cwd: str = "",
+    pub command: Vec<str> = [],
+    pub title: str = "",
+    pub kind: str = "shell",
+    /// For `run.start`: the command as shown to the user. The answer is then `{term_id, command, title}`.
+    pub run: Option<str> = .None,
+    /// For `run.start`: the finished terminal this one takes the place of.
+    pub replaces: Option<str> = .None,
+}

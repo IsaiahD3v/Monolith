@@ -1,0 +1,36 @@
+/// Answers `file.rename`, which also moves. Never replaces anything.
+namespace files
+
+priv fn rename(given_from: str, given_to: str, root: Option<str>, state: State) -> str needs { std.sys.Fs } fails { messages.Fail } {
+    let from = folder_rules.entry_at(folder_rules.clean(given_from)?)?
+    let path = folder_rules.clean(given_to)?
+    let to = folder_rules.entry_at(path)?
+    allow(root, from, state)?
+    allow(root, to, state)?
+    if folder_rules.within(from, to) && from != to { fail messages.Fail.bad_request("$from: can't be moved into itself") }
+    try {
+        let st = std.sys.Fs.stat(from)?
+        if same_entry(st, to)? {
+            std.sys.Fs.rename(from, to)?
+        } else {
+            // A plain rename silently replaces what is at `to`. Taking the name first can't:
+            // it fails if anything is there, and the rename then only replaces our empty entry.
+            claim(to, st.kind is .Dir)?
+            errdefer { let _ = try std.sys.Fs.remove(to) }
+            std.sys.Fs.rename(from, to)?
+        }
+    } catch { e => fail messages.Fail.from_io(e) }
+    std.json.encode(PathResult { path })
+}
+
+/// Whether `to` is another spelling of the entry `st`, as `a.txt` and `A.txt` are on a Mac:
+/// the same file is there, but its folder doesn't list that exact name.
+priv fn same_entry(st: std.sys.Stat, to: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(to)? { return false }
+    if std.sys.Fs.stat(to)?.file_id() != st.file_id() { return false }
+    let leaf = std.path.file_name(to) ?? ""
+    for e in std.sys.Fs.list(std.path.parent(to) ?? "/")? {
+        if e.name == leaf { return false }
+    }
+    true
+}

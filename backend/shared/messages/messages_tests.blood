@@ -1,0 +1,112 @@
+/// The lines keep the shape of docs/CONTRACT.md, and no line from outside can break the core.
+namespace messages
+
+@derive(std.Json) struct Sample { path: str, cols: u64 = 80, title: Option<str> }
+
+/// The code `parse` answers with, and the id when there is one.
+fn refuse(line: str) -> str {
+    let b: [u8] = line
+    let r = Request { id: 1, method: "left over", params: "left over" }
+    try { parse(b, mut r)?; "ok ${r.id} ${r.method} ${r.params}" } catch {
+        BadLine { id, reason } => match id {
+            .Some(n) => "$n ${reason.code}"
+            .None => "null ${reason.code}"
+        }
+    }
+}
+
+test "a failure keeps its code" {
+    assert Fail.new("io", "x").code == "io"
+    assert Fail.outside_root("x").code == "outside_root"
+}
+
+test "lines have the shape of the contract" {
+    assert ok_line(7, "{\"a\":1}") == "{\"id\":7,\"result\":{\"a\":1}}"
+    assert err_line(.Some(7), Fail.not_found("no \"x\"")) == "{\"id\":7,\"error\":{\"code\":\"not_found\",\"message\":\"no \\\"x\\\"\"}}"
+    assert err_line(.None, Fail.too_large("big")) == "{\"id\":null,\"error\":{\"code\":\"too_large\",\"message\":\"big\"}}"
+    assert event_line("term.data", "{}") == "{\"event\":\"term.data\",\"params\":{}}"
+}
+
+test "quote escapes what JSON needs, and comes back the same" {
+    assert quote("a\"b\\c\n\t") == "\"a\\\"b\\\\c\\n\\t\""
+    let all: Vec<u8> = []
+    for i in 0..128 { all.push(i.to_u8()) }
+    let s = std.text.from_utf8_slice(all)?
+    s.push("é 🚀 \u{2028} 日本")
+    let q = quote(s)
+    let raw: [u8] = q
+    for b in raw { assert b >= 32 }
+    let at: u64 = 0
+    assert std.json.get_str(raw, mut at)? == s
+    assert at == raw.len
+}
+
+test "good requests" {
+    assert refuse(r#"{"id":1,"method":"core.hello","params":{"a":[1,{"b":2}]}}"#) == r#"ok 1 core.hello {"a":[1,{"b":2}]}"#
+    assert refuse(r#" { "params" : null , "extra" : [ ] , "method" : "m" , "id" : 9007199254740991 } "#) == "ok 9007199254740991 m {}"
+    assert refuse(r#"{"id":2,"method":"m"}"#) == "ok 2 m {}"
+    assert refuse(r#"{"id":3,"method":"\u006d\n"}"#) == "ok 3 m\n {}"
+}
+
+test "malformed lines are refused, with the id when it is known" {
+    for line in ["", " ", "{", "}", "null", "[]", "hello", "{\"id\":1", r#"{"id":1,"method":"m"} x"#, r#"{"id":1,"method":"m"}{}"#] {
+        assert refuse(line) == "null bad_request"
+    }
+    for id in ["0", "-1", "1.5", "\"1\"", "null", "9007199254740992", "99999999999999999999999"] {
+        assert refuse("{\"id\":$id,\"method\":\"m\"}") == "null bad_request"
+    }
+    assert refuse(r#"{"id":4}"#) == "4 bad_request"
+    assert refuse(r#"{"id":4,"method":5}"#) == "4 bad_request"
+    assert refuse(r#"{"id":4,"method":"m","params":[1]}"#) == "4 bad_request"
+    let deep = r#"{"id":5,"method":"m","params":{"a":"#
+    for _ in 0..100000 { deep.push("[") }
+    assert refuse(deep) == "null bad_request"
+    let raw: Vec<u8> = [123, 34, 255, 34, 125]
+    let r = Request.new()
+    assert (try parse(raw, mut r)).is_err()
+}
+
+test "any bytes at all are answered, not trapped" (seed: u64, mut t: std.Tape) {
+    let line: Vec<u8> = []
+    let alphabet: [u8] = "{}[]\":,\\u0dn1-.eE \"idmethodparams"
+    for _ in 0..t.pick(60) {
+        line.push(if t.pick(8) == 0 { t.pick(256).to_u8() } else { alphabet[t.pick(alphabet.len)] })
+    }
+    let r = Request.new()
+    let _ = try parse(line, mut r)
+}
+
+test "decode fills defaults and names what is wrong" {
+    let s = decode<Sample>(r#"{"path":"/a","more":1}"#)?
+    assert s.path == "/a" && s.cols == 80 && s.title.is_none()
+    match try decode<Sample>(r#"{"cols":1}"#) {
+        .Ok(_) => assert false
+        .Err(f) => { assert f.code == "bad_request"; assert f.message.contains("path") }
+    }
+}
+
+test "an io failure gets the matching code" {
+    let f = Fail.from_io(std.sys.IoError { kind: .NotFound, path: "/x" })
+    assert f.code == "not_found" && f.message.starts_with("/x: ")
+    assert Fail.from_io(std.sys.IoError { kind: .NotPermitted, path: "/x" }).code == "permission"
+    assert Fail.from_io(std.sys.IoError { kind: .TimedOut, path: "/x" }).code == "io"
+}
+
+test "a key press is read and answered without allocating" {
+    let line: [u8] = r#"{"id":123456789,"method":"term.input","params":{"term_id":"t1","data":"G1tBG1tBG1tB"}}"#
+    let data: [u8] = "\u{1b}[A echoed by the terminal, a line of ordinary length"
+    let r = Request.new()
+    let out = ""
+    let before: u64 = 0
+    for i in 0..100 {
+        if i == 10 { before = std.perf.heap_allocs() }
+        parse(line, mut r)?
+        out.clear()
+        push_ok(mut out, r.id, "{}")
+        out.clear()
+        push_event_start(mut out, "term.data")
+        std.enc.push_base64(mut out, data, data.len, .Standard)
+    }
+    assert std.perf.heap_allocs() == before
+    assert r.method == "term.input" && r.id == 123456789
+}

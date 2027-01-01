@@ -1,0 +1,30 @@
+/// A file's bytes with every match replaced, and everything else as it was.
+namespace replace
+
+pub struct Replacer { priv pattern: regex.Matcher, priv with: str }
+
+pub fn replacer(p: ReplaceParams) -> Replacer fails { messages.Fail } {
+    if p.query.is_empty() { fail messages.Fail.bad_request("There is nothing to look for") }
+    let text = text_helpers.escaped(p.query)
+    try {
+        Replacer { pattern: regex.Matcher.from_parsed(regex.parse_runtime(if p.case_sensitive ?? false { text } else { "(?i)$text" })?, regex.CompileOptions { budget: .Runtime })?, with: p.replacement.clone() }
+    } catch { regex.Refused { why, .. } => fail messages.Fail.bad_request("This text can't be replaced: $why") }
+}
+
+/// Puts `b` with every match replaced into `out` and returns how many there were. Everything else, line endings
+/// included, stays byte for byte. A text that isn't UTF-8 is left alone.
+pub fn Replacer.run(r: Replacer, b: [u8], mut out: std.bytes.Bytes) -> u64 {
+    if !text_helpers.is_utf8(b) { return 0 }
+    let n: u64 = 0
+    let from: u64 = 0
+    while from < b.len() {
+        let .Some(s) = r.pattern.find_bytes_at(b, from) else { break }
+        if s.hi == s.lo { break }
+        out.push_bytes(b[from..s.lo])
+        out.push_str(r.with)
+        from = s.hi
+        n += 1
+    }
+    if n > 0 { out.push_bytes(b[from..b.len()]) }
+    n
+}

@@ -1,0 +1,15 @@
+/// The text as it is in the editor, saved or not, that the app sends along with a question about it.
+namespace messages
+
+@derive(std.Json) pub struct TextInEditor { pub path: str, pub language: str, pub text: str }
+
+/// The parameters of `check.*` and `format.text`, or why they can't be used.
+pub fn text_in_editor(params_json: str) -> TextInEditor fails { Fail } {
+    let p = decode<TextInEditor>(params_json)?
+    if !p.path.starts_with("/") || p.path.contains("\0") { fail Fail.bad_request("The path must be absolute") }
+    if p.text.len() > MAX_TEXT { fail Fail.too_large("The text is too large to check") }
+    p
+}
+
+/// Longer texts are refused, as the contract says.
+pub const MAX_TEXT: u64 = 2097152

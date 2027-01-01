@@ -1,0 +1,15 @@
+/// Answers `file.stat`: size, time and version of a file.
+namespace files
+
+@derive(std.Json) priv struct StatResult { path: str, kind: str, size: u64, mtime: i64, version: str, readonly: bool }
+
+/// Follows symlinks. A folder and a file over 20 MiB have the version `""`.
+priv fn stat(given: str) -> str needs { std.sys.Fs, std.os.Libc } fails { messages.Fail } {
+    let path = folder_rules.clean(given)?
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { e => fail folder_rules.told(e.kind, path) }
+    // A file too large to open has none: a growing log must not be read whole on every change.
+    let version = if st.kind is .File && st.len <= MAX_READ { scan_at(path, path)?.version() } else { "" }
+    std.json.encode(StatResult {
+        kind: folder_rules.kind_name(st.kind), size: st.len, mtime: folder_rules.millis(st.modified), readonly: !writable(path), path, version,
+    })
+}

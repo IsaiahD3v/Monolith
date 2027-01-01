@@ -1,0 +1,74 @@
+/// Goes through the folder with several workers and keeps the matches in order.
+namespace folder_scan
+
+pub struct Matches { pub matches: Vec<Match>, pub truncated: bool, pub indexed: bool }
+
+/// How many files one worker searches before it takes more.
+priv const BATCH: u64 = 64
+
+/// A file to search, unless its stamp is still `stamp`; 0 is never one.
+priv struct File { rel: str, stamp: u64 }
+
+/// Searches the files in the order of the walk. The first few are searched here, so that a common
+/// word needs no other worker; then all workers share rounds of more and more files. The result
+/// doesn't depend on how many workers there are. The index only names files that can't match; a file
+/// that isn't the one the index was built from, or that is in `changed`, is always read.
+pub fn scan(root: str, q: Query, env: [(str, str)], changed: Changed, stop: std.sync.WaitFlag) -> Matches needs { std.sys.Fs, std.tasks.Tasks } {
+    let hits = Matches { matches: [], truncated: false, indexed: false }
+    let w = search_index.walk_of(root, env)
+    let planned = search_index.plan(root, env, q.needed)
+    hits.indexed = planned is .Some
+    let plan = planned ?? search_index.no_plan()
+    let paths: Set<str> = Set.new<str>()
+    for p in changed.paths { paths.insert(p.clone()) }
+    let round: u64 = 1
+    while true {
+        let batches: Vec<Vec<File>> = []
+        while batches.len() < round {
+            let batch: Vec<File> = []
+            while batch.len() < BATCH {
+                let rel = search_index.next_file(mut w) ?? { break }
+                let stamp = plan.stamp_to_skip(rel)
+                if stamp != 0 && !paths.is_empty() && is_changed(paths, "$root/$rel") { stamp = 0 }
+                batch.push(File { rel, stamp })
+            }
+            if batch.is_empty() { break }
+            batches.push(batch)
+        }
+        if batches.is_empty() { return hits }
+        let found: Vec<Matches> = if batches.len() == 1 { [search_batch(root, batches[0], q, stop)] } else {
+            std.tasks.par_map_dynamic<Vec<File>, Matches>(batches.view_of(), 1, { b => search_batch(root, b, q, stop) })
+        }
+        for part in move found {
+            for m in move part.matches {
+                if hits.matches.len() == q.limit { hits.truncated = true; return hits }
+                hits.matches.push(m)
+            }
+            if part.truncated { hits.truncated = true; return hits }
+        }
+        round = std.num.min(round * 8, 512)
+    }
+    hits
+}
+
+/// Whether `path` or a folder it is in has changed.
+priv fn is_changed(paths: Set<str>, path: str) -> bool {
+    let b: [u8] = path
+    for i in 1..b.len() { if b[i] == '/' && paths.contains(path[0..i]) { return true } }
+    paths.contains(path)
+}
+
+priv fn search_batch(root: str, files: [File], q: Query, stop: std.sync.WaitFlag) -> Matches needs { std.sys.Fs } {
+    let hits = Matches { matches: [], truncated: false, indexed: false }
+    let scratch = q.pattern.scratch()
+    let data = std.bytes.Bytes.with_capacity(search_index.PIECE)
+    for f in files {
+        if stop.is_set() { hits.truncated = true }
+        if hits.truncated { break }
+        let path = "$root/${f.rel}"
+        if f.stamp != 0 && search_index.stamp_of(path) == f.stamp { continue }
+        let rel = f.rel
+        search_index.each_piece(path, mut data, { b, line => search_piece(q, mut scratch, b, line, path, rel, mut hits) }) catch { std.sys.IoError { .. } => {} }
+    }
+    hits
+}

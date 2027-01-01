@@ -1,0 +1,61 @@
+/// Reads one line from the app into a request, and a request's parameters into a struct.
+namespace messages
+
+/// A request as it came in. `params` is the raw JSON object, `{}` when the line had none.
+@derive(Eq, Show) pub struct Request { pub id: u64, pub method: str, pub params: str }
+
+/// A line that is not a request. `id` is there when the line had a usable one.
+@derive(Eq, Show) pub struct BadLine { pub id: Option<u64>, pub reason: Fail }
+
+/// The largest `id`: 2^53 - 1, the largest integer a JSON reader may be trusted with.
+pub const MAX_ID: u64 = 9007199254740991
+
+pub fn Request.new() -> Request { Request { id: 0, method: "", params: "" } }
+
+/// Read one line (without its `\n`) into `r`. Never traps, whatever the bytes are.
+/// Reuse one `Request`: then a small one costs no allocation.
+pub fn parse(line: [u8], mut r: Request) fails { BadLine } {
+    let id: Option<u64> = .None
+    if !std.bytes.is_valid_utf8(line) { fail BadLine { id: .None, reason: Fail.bad_request("not UTF-8") } }
+    let has_method = false
+    let params_ok = true
+    r.params.clear()
+    try {
+        // The whole line must be one JSON value and nothing more.
+        let at: u64 = 0
+        std.json.skip_value_at(line, mut at, 0)?
+        if std.json.skip_ws(line, at) != line.len { fail BadLine { id: .None, reason: Fail.bad_request("not one JSON object") } }
+        let c = std.json.Cursor.new(line)
+        while c.next_field()? is .Some(f) {
+            if f.key_eq("id") {
+                if f.value.kind()? is .Number { id = usable_id(f.value) }
+            } else if f.key_eq("method") {
+                if f.value.kind()? is .Str { r.method = f.value.as_str()?; has_method = true }
+            } else if f.key_eq("params") {
+                match f.value.kind()? {
+                    .Object => { r.params.clear(); let _ = try r.params.push_utf8(f.value.raw()?) }
+                    .Null => {}
+                    _ => params_ok = false
+                }
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => fail BadLine { id, reason: Fail.bad_request("not a JSON object") }
+        BadLine { id: i, reason } => fail BadLine { id: i, reason }
+    }
+    let .Some(n) = id else { fail BadLine { id: .None, reason: Fail.bad_request("id must be a positive integer") } }
+    if !has_method { fail BadLine { id, reason: Fail.bad_request("method must be a string") } }
+    if !params_ok { fail BadLine { id, reason: Fail.bad_request("params must be an object") } }
+    r.id = n
+    if r.params.is_empty() { r.params.push("{}") }
+}
+
+priv fn usable_id(c: std.json.Cursor) -> Option<u64> {
+    let n = c.as_u64() ?? 0
+    if n == 0 || n > MAX_ID { .None } else { .Some(n) }
+}
+
+/// The params as a `@derive(std.Json)` struct. A missing or wrong field is a `bad_request` that names it.
+pub fn decode<T: std.Json>(params: str) -> T fails { Fail } {
+    std.json.decode<T>(params) catch { e => fail Fail.bad_request("params: ${e.format()}") }
+}

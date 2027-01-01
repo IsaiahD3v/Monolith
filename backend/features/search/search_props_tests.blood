@@ -1,0 +1,168 @@
+/// Text search in a random project: against the plainest search there is, and with an index that is fresh, old,
+/// damaged or gone against none at all.
+namespace search
+
+/// Letters that are hard to search: case outside ASCII, the two signs that are `s` and `k` without case,
+/// and characters of one to four bytes.
+priv const PIECES: [str; 20] = [
+    "needle", "Needle", "NEEDLE", "ab", "AB", "é", "É", "s", "K", "😀", "ß", "日本", " ", "\t", "\n", "\n", "\r\n", "mask", "ma\u{17f}k", "mas\u{212a}",
+]
+
+priv const PATTERNS: [str; 16] = [
+    "é", "éab", "(ab|é)x?", "n.edle", "needle$", "^ab", "s+k", "[a-f]b", "needle|日本", "w1[0-4]|w29", "w150|w250|w199", "ab.{0,3}é", "(é|ß)+s", "\\bk", "x\\s*needle", "(?-i:Needle)é?",
+]
+
+priv fn words(mut t: std.Tape, most: u64) -> str {
+    let out = ""
+    // A file with one of the last two is never skipped, so most have none.
+    let kinds = if t.pick(4) == 0 { PIECES.len() } else { PIECES.len() - 2 }
+    for _ in 0..1 + t.pick(most) {
+        // Rare words, so that the index has files to leave out.
+        out.push(if t.pick(3) == 0 { "w${100 + t.pick(200)}" } else { PIECES[t.pick(kinds)].clone() })
+    }
+    out
+}
+
+priv fn put_in_place(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+}
+
+priv fn units(s: str) -> Vec<u16> { std.utf16.utf8_to_utf16(s) }
+
+priv fn ask(root: str, env: Vec<(str, str)>, query: str, sensitive: bool, regex: bool) -> TextHits needs { std.sys.Fs, std.tasks.Tasks } fails { messages.Fail, std.json.Bad } {
+    let stop = std.sync.WaitFlag.new()
+    defer stop.close()
+    let params = "{\"query\":${messages.quote(query)},\"case_sensitive\":$sensitive,\"regex\":$regex,\"limit\":100000}"
+    std.json.decode<TextHits>(handle("search.text", params, .Some(root.clone()), env, folder_scan.Changed { all: true, paths: [] }, stop)?)?
+}
+
+priv fn told(r: TextHits) -> str {
+    let out: Vec<str> = []
+    for m in r.matches { out.push("${m.rel}:${m.line}:${m.column}+${m.length}") }
+    out.sort()
+    std.text.join(out, "\n")
+}
+
+/// Every place where `query` stands, letter for letter.
+priv fn plain_search(files: Map<str, str>, query: str) -> str {
+    let out: Vec<str> = []
+    for (rel, text) in files.entries() {
+        let lines = text.split("\n")
+        for i in 0..lines.len() {
+            let line = if i + 1 < lines.len() && lines[i].ends_with("\r") { lines[i][0..lines[i].len() - 1].clone() } else { lines[i].clone() }
+            let from: u64 = 0
+            while (try line[from..line.len()].find(query)).ok() is .Some(at) {
+                out.push("$rel:${i + 1}:${units(line[0..from + at]).len() + 1}+${units(query).len()}")
+                from += at + query.len()
+            }
+        }
+    }
+    out.sort()
+    std.text.join(out, "\n")
+}
+
+test "a random project: the same results as the plainest search, whatever the index is like" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.tape.fresh(20)
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.join("project")?
+        let home = dir.join("home")?
+        let env: Vec<(str, str)> = [("HOME", home.clone())]
+        let files: Map<str, str> = Map.new()
+        let folders: Vec<str> = ["a", "a.b", "a b/é", "z😀"]
+        for d in folders { std.sys.Fs.make_dir_all("$root/$d")? }
+        // An index is only made for 2,000 files and more.
+        for i in 0..2000 { put("$root/a/filler$i", "")? }
+        for i in 0..150 { files.insert("${folders[t.pick(4)]}/f$i.txt", words(mut t, 12)) }
+        for (rel, text) in files.entries() { put("$root/$rel", text)? }
+        std.tasks.sleep(std.time.millis(2100))?
+        assert search_index.build(root, env)
+        let kept = "$home/${if std.os.macos() { "Library/Caches/Monolith" } else { ".cache/monolith" }}/index"
+        let indexes: Vec<str> = []
+        for e in std.sys.Fs.list(kept)? { indexes.push("$kept/${e.name}") }
+        assert indexes.len() > 0
+        let whole: Vec<Vec<u8>> = []
+        for path in indexes { whole.push(std.sys.Fs.read(path)?) }
+        let found: u64 = 0
+
+        for round in 0..6 {
+            // 0: a fresh index. 1: a damaged one. 2 to 4: an old one. 5: none.
+            let touched: Vec<str> = []
+            if round >= 2 && round <= 4 {
+                for i in 0..indexes.len() { std.sys.Fs.write(indexes[i], whole[i].clone())? }
+                let names: Vec<str> = []
+                for (rel, _) in files.entries() { names.push(rel.clone()) }
+                names.sort()
+                for _ in 0..60 {
+                    let rel = names[t.pick(names.len())]
+                    let .Some(text) = (try files.get(rel)).ok() else { continue }
+                    match t.pick(3) {
+                        0 => { std.sys.Fs.remove("$root/$rel")?; files.remove(rel) }
+                        1 => {
+                            // The same size and time as before: only the system's own change time differs.
+                            let st = std.sys.Fs.stat("$root/$rel")?
+                            let other = text.replace("Needle", "日本").replace("w1", "w2")
+                            put_in_place("$root/$rel", other)?
+                            std.sys.Fs.set_times("$root/$rel", .At(st.modified), .At(st.modified))?
+                            touched.push(other.clone()); files.insert(rel.clone(), other)
+                        }
+                        _ => { let new = words(mut t, 12); put("$root/$rel", new)?; files.insert(rel.clone(), new) }
+                    }
+                }
+                // A folder that moves takes its files along, unchanged.
+                let to = "moved$round"
+                std.sys.Fs.rename("$root/${folders[round - 1]}", "$root/$to")?
+                for rel in names {
+                    if rel.starts_with("${folders[round - 1]}/") && files.contains(rel) {
+                        let text = files.remove(rel) ?? ""
+                        files.insert("$to${rel[folders[round - 1].len()..rel.len()]}", text)
+                    }
+                }
+            }
+            if round == 5 { for path in indexes { std.sys.Fs.remove(path)? } }
+            for k in 0..if round == 1 { 100u64 } else { 32 } {
+                if round == 1 {
+                    for i in 0..indexes.len() {
+                        let d = whole[i].clone()
+                        if d.is_empty() { continue }
+                        // Mostly only the lists: they say most when what says whose they are is whole.
+                        let end = if t.pick(4) == 0 { d.len() } else { std.bytes.load_u64_le(d, d.len() - 32) }
+                        let at = t.pick(end)
+                        let to = at + t.pick(end - at + 1)
+                        let far = 1 + t.pick(200)
+                        while at < to { d[at] ^= 1 + t.pick(255).to_u8(); at += far }
+                        if t.pick(8) == 0 { d.truncate(t.pick(d.len())) }
+                        std.sys.Fs.write(indexes[i], d)?
+                    }
+                }
+                // Made up, or a line of a file, best of one that changed.
+                let query = words(mut t, 3).replace("\r", "").replace("\n", "")
+                if t.pick(4) > 0 {
+                    let texts = if touched.is_empty() { files.values() } else { touched.clone() }
+                    let lines = texts[t.pick(texts.len())].split("\n")
+                    query = lines[t.pick(lines.len())].replace("\r", "")
+                }
+                if query.is_empty() { continue }
+                let r = ask(root, env.clone(), query, true, false)?
+                assert !r.truncated
+                std.test.assert_eq("round $round, ${messages.quote(query)}", told(r), plain_search(files, query))
+                for m in r.matches {
+                    found += 1
+                    assert !m.preview.contains("\r")
+                    let shown = units(m.preview)
+                    let at = m.preview_column - 1
+                    assert shown.view_of()[at..at + m.length] == units(query).view_of()
+                }
+                // Without case, and as a pattern, there is no plain search to compare with: only one without an index.
+                std.test.assert_eq("round $round, ${messages.quote(query)} in any case", told(ask(root, env.clone(), query, false, false)?), told(ask(root, [], query, false, false)?))
+                let pattern = PATTERNS[k % PATTERNS.len()]
+                let exact = k >= PATTERNS.len()
+                std.test.assert_eq("round $round, pattern $pattern", told(ask(root, env.clone(), pattern, exact, true)?), told(ask(root, [], pattern, exact, true)?))
+            }
+        }
+        assert found > 500
+    }
+}

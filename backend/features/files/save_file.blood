@@ -1,0 +1,67 @@
+/// Answers `file.write`. A file that another program changed in the meantime is never overwritten unseen.
+namespace files
+
+@derive(std.Json) priv struct WriteParams {
+    path: str
+    text: str
+    version: Option<str>
+    encoding: Option<str>
+    eol: Option<str>
+    overwrite: bool = false
+}
+
+@derive(std.Json) priv struct WriteResult { version: str, size: u64 }
+
+priv fn write(p: WriteParams, root: Option<str>, state: State) -> str needs { std.sys.Fs, std.os.Libc, AttributeSys } fails { messages.Fail } {
+    let encoding: Option<Encoding> = match p.encoding {
+        .Some(name) => .Some(encoding_named(name)?)
+        .None => .None
+    }
+    let other = if encoding is .Some(e) { !(e is .Utf8) && !(e is .Utf8Bom) } else { false }
+    let bom: Option<bool> = if encoding is .Some(e) { .Some(e is .Utf8Bom) } else { .None }
+    let crlf = choice(p.eol, "crlf", "lf", "eol")?
+    let path = folder_rules.clean(p.path)?
+    // The rename would replace a symlink, so work on the file it leads to.
+    let real = std.sys.Fs.resolve(path) catch { e => fail folder_rules.told(e.kind, path) }
+    allow(root, real, state)?
+    let old = scan_now(real, path)?
+    if old.is_some() && !writable(real) { fail messages.Fail.permission("$path: read-only") }
+    let expected: Option<str> = if p.overwrite { .None } else { p.version.clone() }
+    unchanged(expected, old, path)?
+    // What the app leaves out stays as it is on disk.
+    let like: Option<std.bytes.Bytes> = .None
+    let marked = true
+    if other && old is .Some(seen) && seen.size > 0 {
+        let raw = bytes_at(real, path, std.u64.MAX)?
+        marked = utf16_mark(raw) is .Some(_)
+        let now = decode_as(raw, encoding ?? .Utf8)
+        if now.unreadable > 0 { fail messages.Fail.encoding("$path: parts of it have no meaning and would be lost") }
+        let lines = scan(now.bytes)
+        if crlf is .None {
+            crlf = .Some(lines.is_crlf())
+            if lines.is_mixed() { like = .Some(now.bytes.clone()) }
+        }
+    }
+    if !other && old is .Some(seen) {
+        if bom is .None { bom = .Some(seen.has_bom()) }
+        if crlf is .None {
+            crlf = .Some(seen.is_crlf())
+            if seen.is_mixed() { like = .Some(bytes_at(real, path, std.u64.MAX)?) }
+        }
+    }
+    let bytes = bytes_of(p.text, bom ?? false, crlf ?? false, like)
+    if other { bytes = std.bytes.Bytes.into_vec(encode(std.text.from_utf8_lossy(bytes), encoding ?? .Utf8, marked)?) }
+    replace(real, path, bytes, expected) catch {
+        std.sys.IoError { kind, .. } => fail folder_rules.told(kind, path)
+        _ => ?
+    }
+    std.json.encode(WriteResult { version: scan(bytes).version(), size: bytes.len() })
+}
+
+/// `.Some(true)` for `yes`, `.Some(false)` for `no`, `.None` when left out.
+priv fn choice(value: Option<str>, yes: str, no: str, field: str) -> Option<bool> fails { messages.Fail } {
+    let .Some(v) = value else { return .None }
+    if v == yes { return .Some(true) }
+    if v == no { return .Some(false) }
+    fail messages.Fail.bad_request("$field must be $no or $yes")
+}

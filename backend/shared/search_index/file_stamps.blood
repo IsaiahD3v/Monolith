@@ -1,0 +1,18 @@
+/// A number that changes when a file does.
+namespace search_index
+
+/// What says that a file is still the one that was read. 0 never does.
+pub fn stamp_of(path: str) -> u64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return 0 }
+    stamp(st)
+}
+
+priv fn stamp(st: std.sys.Stat) -> u64 {
+    let b = std.bytes.Bytes.with_capacity(40)
+    b.push_u64_le(st.len)
+    b.push_u64_le(st.modified.ns.cast_unsigned())
+    b.push_u64_le(st.changed.ns.cast_unsigned())
+    b.push_u64_le(st.inode)
+    b.push_u64_le(st.dev)
+    std.hash.xxh64(b.view_of(), 0)
+}

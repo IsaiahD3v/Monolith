@@ -1,0 +1,43 @@
+/// Step 4: every call from the program into a feature. To see who does what, read this.
+namespace program
+
+/// The result, or `.None` when the terminals answer.
+priv fn handle(c: Core, job: Job) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, files.AttributeSys } fails { messages.Fail } {
+    match job.method {
+        "workspace.open" => .Some(open_workspace(c, job.params)?)
+        "workspace.close" => { c.set_folder(.None); .Some("{}") }
+        "tree.list" => .Some(file_tree.list(messages.decode<file_tree.ListParams>(job.params)?, c.root())?)
+        "file.read" | "file.stat" | "file.write" | "file.create" | "file.mkdir" | "file.rename" => .Some(files.handle(job.method, job.params, c.root(), c.files, languages.language_id)?)
+        "lang.detect" => .Some(run_code.detected(job.params, c.env.with { mut e => e.clone() })?)
+        "lang.list" => .Some(run_code.listed())
+        "run.start" | "lang.install" => { start_run(c, job)?; .None }
+        "syntax.tokens" => .Some(syntax_colors.tokens(job.params)?)
+        "check.brackets" | "check.file" => .Some(code_checks.handle(job.method, job.params, c.env.with { mut e => e.clone() })?)
+        "format.text" => .Some(format_code.formatted(job.params, c.env.with { mut e => e.clone() })?)
+        "code.block" => .Some(code_blocks.block(job.params)?)
+        "git.status" | "git.diff" | "git.log" | "git.show" | "git.branches" | "git.commit" | "git.undo" | "git.switch" | "git.sync"
+        | "git.discard" | "git.identity" | "git.init" | "git.install" | "git.connect" => .Some(source_control.handle(job.method, job.params, c.root(), c.env.with { mut e => e.clone() })?)
+        "github.cancel" => .Some(source_control.cancel_sign_in(c.sign_in, job.params)?)
+        "github.account" | "github.sign_in" | "github.sign_out" | "github.install" | "github.repos" | "github.branches" | "github.create" | "github.clone" => .Some(source_control.handle_github(job.method, job.params, c.env.with { mut e => e.clone() }, c.sign_in, c.out_sink)?)
+        "agent.list" => .Some(c.env.with { mut e => agents.agents_json(e) })
+        "agent.status" => {
+            c.env_ready.wait()
+            let env: Vec<(str, str)> = c.env.with { mut e => e.clone() }
+            .Some(agents.agent_status_json(env))
+        }
+        m => fail messages.Fail.unknown_method(m)
+    }
+}
+
+/// The requests that read the whole folder. They end early when `stop` is set.
+priv fn handle_search(c: Core, job: Job, stop: std.sync.WaitFlag) -> str needs { std.sys.Fs, std.sys.Clock, std.os.Libc, files.AttributeSys, std.tasks.Tasks } fails { messages.Fail } {
+    if job.method == "search.replace" { return replace_call(c, job, stop)? }
+    c.env_ready.wait() // the environment has HOME, which finds the index and the global gitignore
+    c.refresh_index()
+    let (root, env, changed) = (c.root(), c.env.with { mut e => e.clone() }, c.changed())
+    match job.method {
+        "symbol.find" => definitions.find(job.params, root, env, changed, stop)?
+        "complete.names" => completion.complete(job.params, root, env, changed, stop)?
+        m => search.handle(m, job.params, root, env, changed, stop)?
+    }
+}

@@ -1,0 +1,59 @@
+/// Answers `file.read`: a file's text, its language and its line endings.
+namespace files
+
+@derive(std.Json) priv struct ReadResult {
+    path: str
+    text: str
+    version: str
+    encoding: str
+    eol: str
+    mixed_eol: bool
+    size: u64
+    language: str
+    readonly: bool
+    unreadable: u64
+}
+
+/// The only place where a whole file is in memory, on its way to the app.
+priv fn read(given: str, wish: str, boxes: bool, state: State, detect: fn(str, str) -> str) -> str needs { std.sys.Fs, std.os.Libc } fails { messages.Fail } {
+    let path = folder_rules.clean(given)?
+    let real = std.sys.Fs.resolve(path) catch { e => fail folder_rules.told(e.kind, path) }
+    let raw = bytes_at(real, path, MAX_READ)?
+    // Plain letters in UTF-16 are valid UTF-8 too, with a zero beside each.
+    if utf16_mark(raw) is .Some(_) || wish == "utf-16" && std.bytes.find_byte(raw, 0, raw.len(), 0) < raw.len() {
+        return read_other(real, path, raw, wish, boxes, state, detect)?
+    }
+    let head = std.num.min(raw.len(), 8192)
+    if std.bytes.find_byte(raw, 0, head, 0) < head { fail messages.Fail.binary("$path: a binary file") }
+    if !text_helpers.is_utf8(raw) { return read_other(real, path, raw, wish, boxes, state, detect)? }
+    let seen = scan(raw)
+    let text = text_of(move raw, seen) catch { std.Malformed { .. } => fail messages.Fail.encoding("$path: not UTF-8") }
+    answer(real, path, text, seen, seen, if seen.has_bom() { .Utf8Bom } else { .Utf8 }, 0, state, detect)
+}
+
+/// The same for a file that isn't UTF-8.
+priv fn read_other(
+    real: str, path: str, raw: [u8], wish: str, boxes: bool, state: State, detect: fn(str, str) -> str,
+) -> str needs { std.sys.Fs, std.os.Libc } fails { messages.Fail } {
+    let .Some(found) = decode(raw, wish, boxes) else { fail messages.Fail.encoding("$path: not in the encoding that was chosen") }
+    let (encoding, unreadable) = (found.encoding, found.unreadable)
+    let lines = scan(found.bytes)
+    let text = text_of(std.bytes.Bytes.from_vec(std.bytes.Bytes.into_vec(move found.bytes)), lines) catch { std.Malformed { .. } => fail messages.Fail.encoding("$path: not text") }
+    answer(real, path, text, scan(raw), lines, encoding, unreadable, state, detect)
+}
+
+/// `seen` is about the bytes on disk, `lines` about the same text as UTF-8.
+priv fn answer(
+    real: str, path: str, text: str, seen: Scan, lines: Scan, encoding: Encoding, unreadable: u64, state: State, detect: fn(str, str) -> str,
+) -> str needs { std.sys.Fs, std.os.Libc } {
+    let first = text[0..text.floor_char_boundary(std.num.min(text.len(), 1000))]
+    let line = first[0..std.text.find_byte_in(first, 0, first.len(), '\n')].clone()
+    let language = "${detect(path, line)}"
+    let _ = state.opened.with { mut set => set.insert(real.clone()) }
+    std.json.encode(ReadResult {
+        version: seen.version(), encoding: encoding.name(),
+        eol: if lines.is_crlf() { "crlf" } else { "lf" }, mixed_eol: lines.is_mixed(),
+        // Saving a box would put it in the place of what was there.
+        size: seen.size, readonly: unreadable > 0 || !writable(real), path: path.clone(), text: text.clone(), language, unreadable,
+    })
+}

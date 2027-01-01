@@ -1,0 +1,12 @@
+/// The app counts text in UTF-16 units, the core in bytes. This is the way from one to the other.
+namespace text_helpers
+
+/// How many UTF-16 units the UTF-8 in `b` takes: one per character, two past U+FFFF.
+pub fn utf16_len(b: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in b {
+        if c < 128 || c >= 192 { n += 1 }
+        if c >= 240 { n += 1 }
+    }
+    n
+}

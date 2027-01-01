@@ -1,0 +1,37 @@
+/// Turns a path from the app into one the core can use, or says what is wrong with it.
+namespace folder_rules
+
+/// The real path of a folder, for `workspace.open`. On macOS it has the letter case the disk has.
+pub fn resolve_root(path: str) -> str needs { std.sys.Fs, std.os.Libc } fails { messages.Fail } {
+    let given = clean(path)?
+    let real = std.sys.Fs.resolve(given) catch { e => fail told(e.kind, path) }
+    let st = std.sys.Fs.stat(real) catch { e => fail told(e.kind, path) }
+    if !(st.kind is .Dir) { fail messages.Fail.not_dir("$path: not a folder") }
+    std.os.physical_path(real) ?? real
+}
+
+/// A path the core can use: absolute, no zero byte, no `/` at the end.
+pub fn clean(path: str) -> str fails { messages.Fail } {
+    if !path.starts_with("/") { fail messages.Fail.bad_request("path must be absolute") }
+    if std.text.find_byte_in(path, 0, path.len(), 0) < path.len() { fail messages.Fail.bad_request("path has a zero byte") }
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    path[0..end].clone()
+}
+
+/// The real path of an entry that may not exist. Symlinks above it are followed, the entry itself isn't.
+pub fn entry_at(path: str) -> str needs { std.sys.Fs } fails { messages.Fail } {
+    let leaf = std.path.file_name(path) catch { NotFound => fail messages.Fail.bad_request("$path: not a file name") }
+    let dir = std.sys.Fs.resolve(std.path.parent(path) ?? "/") catch { e => fail told(e.kind, path) }
+    std.path.join(dir, leaf)
+}
+
+/// Whether `path` is `folder` or inside it.
+pub fn within(folder: str, path: str) -> bool {
+    path == folder || folder == "/" || (path.starts_with(folder) && path.byte(folder.len()) == '/')
+}
+
+/// A failed file call, told with the path the app knows.
+pub fn told(kind: std.sys.IoKind, shown: str) -> messages.Fail {
+    messages.Fail.from_io(std.sys.IoError { kind, path: shown.clone() })
+}

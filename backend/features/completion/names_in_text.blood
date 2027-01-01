@@ -1,0 +1,39 @@
+/// The names in the open text that start like the one being typed, and how far away they are.
+namespace completion
+
+priv struct Near { name: str, far: u64 }
+
+priv fn collect(text: str, prefix: str, before: bool, mut near: Vec<Near>, mut at: Map<str, u64>) {
+    let b: [u8] = text
+    // The word being typed isn't one of them, nor is the rest of it behind the cursor.
+    let end = if before { b.len() - prefix.len() } else { b.len() }
+    let i: u64 = 0
+    if !before { while i < end && text_helpers.is_name(b[i]) { i += 1 } }
+    while i < end {
+        if !text_helpers.is_name(b[i]) { i += 1; continue }
+        let from = i
+        while i < end && text_helpers.is_name(b[i]) { i += 1 }
+        if i - from <= prefix.len() || i - from > 200 || (b[from] >= '0' && b[from] <= '9') { continue }
+        if lower(b[from]) != lower(prefix.byte(0)) || !begins(text[from..i], prefix) { continue }
+        let name = text[from..i].clone()
+        let far = if before { end - i } else { from }
+        if at.lookup(name) is .Some(k) {
+            let old = near[k].far
+            if far < old { near[k] = Near { name, far } }
+        } else {
+            at.insert(name.clone(), near.len())
+            near.push(Near { name, far })
+        }
+    }
+}
+
+/// Whether `name` starts with `prefix`, whatever the case of its letters.
+priv fn begins(name: str, prefix: str) -> bool {
+    let n: [u8] = name
+    let p: [u8] = prefix
+    if n.len() < p.len() { return false }
+    for i in 0..p.len() { if lower(n[i]) != lower(p[i]) { return false } }
+    true
+}
+
+priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }

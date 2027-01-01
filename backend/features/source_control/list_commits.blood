@@ -1,0 +1,52 @@
+/// Answers `git.log` and `git.show`: the commits, the newest first, and the files of one.
+namespace source_control
+
+@derive(std.Json) priv struct LogFrom { skip: u64, limit: u64 }
+@derive(std.Json) priv struct CommitId { id: str }
+
+/// `time` in milliseconds since 1970. `refs`: the branches and tags that point to it.
+@derive(std.Json) priv struct Commit { id: str, title: str, text: str, author: str, time: u64, refs: Vec<str>, parents: u64, pushed: bool }
+@derive(std.Json) priv struct Commits { commits: Vec<Commit>, more: bool }
+@derive(std.Json) priv struct Files { files: Vec<ChangedFile> }
+
+priv fn commits(g: Git, p: LogFrom) -> Commits needs { std.sys.Process } fails { messages.Fail } {
+    let limit = std.num.clamp(p.limit, 1, 500)
+    if g.look(["rev-parse", "--quiet", "--verify", "HEAD"], 1)?.is_empty() { return Commits { commits: [], more: false } }
+    // Those that no server has yet.
+    let own = "\n${g.look(["rev-list", "--max-count=1000", "HEAD", "--not", "--remotes"])?}"
+    let said = g.look(["log", "-z", "--no-show-signature", "--no-color", "--skip=${p.skip}", "--max-count=${limit + 1}", "--format=%H%x1f%s%x1f%b%x1f%an%x1f%at%x1f%D%x1f%P"])?
+    let out: Vec<Commit> = []
+    for entry in said.split("\0") {
+        let f = entry.split("\x1f")
+        if f.len() < 7 { continue }
+        let refs: Vec<str> = []
+        for r in f[5].split(", ") { if !r.is_empty() && !r.ends_with("/HEAD") { refs.push(if r.starts_with("HEAD -> ") { r["HEAD -> ".len()..r.len()].clone() } else { r.clone() }) } }
+        out.push(Commit {
+            id: f[0].clone(), title: f[1].clone(), text: f[2].trim().clone(), author: f[3].clone(), time: (std.text.parse_u64(f[4]) ?? 0) * 1000, refs,
+            parents: if f[6].trim().is_empty() { 0 } else { f[6].trim().split(" ").len() }, pushed: !own.contains("\n${f[0]}\n"),
+        })
+    }
+    let more = out.len() > limit
+    out.truncate(limit)
+    Commits { commits: out, more }
+}
+
+/// What a commit changed. Of a merge: what it brought to the branch it was made on.
+priv fn files_of_commit(g: Git, p: CommitId) -> Files needs { std.sys.Process } fails { messages.Fail } {
+    check_id(p.id)?
+    let parts = g.look(["show", "-z", "--format=", "--name-status", "--no-show-signature", "--diff-merges=first-parent", "--find-renames", "--ignore-submodules=dirty", p.id.clone()])?.split("\0")
+    let out: Vec<ChangedFile> = []
+    let i: u64 = 0
+    while i + 1 < parts.len() && out.len() < MOST_FILES {
+        let kind = parts[i].trim()
+        if kind.starts_with("R") || kind.starts_with("C") {
+            if i + 2 >= parts.len() { break }
+            out.push(ChangedFile { path: parts[i + 2].clone(), from: .Some(parts[i + 1].clone()), state: "renamed" })
+            i += 3
+            continue
+        }
+        out.push(ChangedFile { path: parts[i + 1].clone(), from: .None, state: match kind { "A" => "new", "D" => "deleted", _ => "changed" } })
+        i += 2
+    }
+    Files { files: out }
+}

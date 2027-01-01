@@ -1,0 +1,27 @@
+/// What the .gitignore files of a project leave out.
+namespace folder_rules
+
+/// The `.gitignore` rules that apply inside a folder. `all`: the folder itself is ignored.
+pub struct Rules { pub git: walk.Ignore, pub all: bool }
+
+/// Reads the `.gitignore` files from `base` down to `base/rel`. A repository inside another starts afresh.
+pub fn rules_for(base: str, rel: str) -> Rules needs { std.sys.Fs } {
+    let git = walk.Ignore.empty()
+    add_rules(mut git, base, "")
+    if rel.is_empty() { return Rules { git, all: false } }
+    let at = ""
+    for part in rel.split("/") {
+        at = if at.is_empty() { part.clone() } else { "$at/$part" }
+        if git.ignored(at, .Dir) { return Rules { git, all: true } }
+        let dir = std.path.join(base, at)
+        if std.sys.Fs.exists(std.path.join(dir, ".git")) ?? false { git = walk.Ignore.empty() }
+        add_rules(mut git, dir, at)
+    }
+    Rules { git, all: false }
+}
+
+priv fn add_rules(mut git: walk.Ignore, dir: str, rel: str) needs { std.sys.Fs } {
+    if walk.read_ignore_file_fs(std.path.join(dir, ".gitignore")) is .Ok { data } {
+        git.add_bytes_tiered(rel, .UnderRoot, data.view_of(), .Gitignore)
+    }
+}

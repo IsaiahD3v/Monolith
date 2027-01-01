@@ -1,0 +1,49 @@
+/// The jobs in the queues. Only the newest search of each kind goes on; the one before is told to stop.
+namespace program
+
+/// One request on its way to a worker.
+priv struct Job { id: u64, method: str, params: str }
+
+/// A search and the flag that makes it stop early with what it has.
+priv struct Search { job: Job, stop: std.sync.Shared<std.sync.WaitFlag> }
+
+/// The newest request of each search method.
+priv struct Newest { files: Option<std.sync.Shared<std.sync.WaitFlag>>, text: Option<std.sync.Shared<std.sync.WaitFlag>>, symbols: Option<std.sync.Shared<std.sync.WaitFlag>>, names: Option<std.sync.Shared<std.sync.WaitFlag>>, replace: Option<std.sync.Shared<std.sync.WaitFlag>> }
+
+/// Queues a search. Only the newest of each method counts: the one before is told to stop.
+pub fn Core.start_search(c: Core, move job: Job) {
+    let stop = std.sync.Shared.new(std.sync.WaitFlag.new())
+    let mine = stop.share()
+    let old = c.newest.with { mut n =>
+        match job.method {
+            "search.files" => std.mem.replace(mut n.files, .Some(move mine))
+            "search.text" => std.mem.replace(mut n.text, .Some(move mine))
+            "complete.names" => std.mem.replace(mut n.names, .Some(move mine))
+            "search.replace" => std.mem.replace(mut n.replace, .Some(move mine))
+            _ => std.mem.replace(mut n.symbols, .Some(move mine))
+        }
+    }
+    end_search(move old)
+    match move c.search.send(Search { job, stop }) {
+        .Err(.Closed { item }) | .Err(.Full { item }) => { let Search { job: _, stop } = move item; stop.release() }
+        .Ok(_) => {}
+    }
+}
+
+/// Tells every running search to stop.
+pub fn Core.end_searches(c: Core) {
+    let old = c.newest.with { mut n => std.mem.replace(mut n, Newest { files: .None, text: .None, symbols: .None, names: .None, replace: .None }) }
+    let Newest { files, text, symbols, names, replace } = move old
+    end_search(move files)
+    end_search(move text)
+    end_search(move symbols)
+    end_search(move names)
+    end_search(move replace)
+}
+
+priv fn end_search(move s: Option<std.sync.Shared<std.sync.WaitFlag>>) {
+    if move s is .Some(f) {
+        f.with { x => x.notify_all() }
+        f.release()
+    }
+}

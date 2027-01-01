@@ -1,0 +1,13 @@
+/// Opening, saving, creating and renaming files. Nothing outside the open folder is ever changed unless the user
+/// opened it.
+Package {
+    name: "files"
+    caps: [.Env, .Fs]
+    ffi: Ffi { symbols: ["fcopyfile"] }
+    test_caps: [.Clock, .Process, .Scheduler]
+    deps: [
+        Dep { name: "messages", caps: [] }
+        Dep { name: "text_helpers", caps: [] }
+        Dep { name: "folder_rules", caps: [.Env, .Fs], allow_ffi: true }
+    ]
+}

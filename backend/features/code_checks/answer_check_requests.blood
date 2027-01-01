@@ -1,0 +1,13 @@
+/// Hands `check.brackets` and `check.file` to the file here that does the job.
+namespace code_checks
+
+pub fn handle(method: str, params_json: str, env: Vec<(str, str)>) -> str needs { std.sys.Fs, std.sys.Process } fails { messages.Fail } {
+    let p = messages.text_in_editor(params_json)?
+    match method {
+        "check.brackets" => std.json.encode(Checked { problems: brackets(p.language, p.text), tool: .None })
+        "check.file" => std.json.encode(check_file(p, env))
+        _ => { fail messages.Fail.unknown_method(method) }
+    }
+}
+
+@derive(std.Json) priv struct Checked { problems: Vec<Problem>, @std.Json(omit_empty) tool: Option<str> }

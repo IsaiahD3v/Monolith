@@ -1,0 +1,15 @@
+/// Answers `lang.list`: every language Monolith knows.
+namespace run_code
+
+pub fn listed() -> str { std.json.encode<ListResult>(list()) }
+
+@derive(std.Json) priv struct Listed { id: str, name: str, extensions: Vec<str>, runnable: bool }
+@derive(std.Json) priv struct ListResult { languages: Vec<Listed> }
+
+priv fn list() -> ListResult {
+    let all: Vec<Listed> = []
+    for l in languages.LANGUAGES {
+        all.push(Listed { id: l.id.clone(), name: l.name.clone(), extensions: if l.exts.is_empty() { [] } else { l.exts.split(" ") }, runnable: !l.run.is_empty() })
+    }
+    ListResult { languages: all }
+}

@@ -1,0 +1,65 @@
+/// Finds the matches in one piece of a file.
+namespace folder_scan
+
+/// `kind` is empty in a plain text search.
+priv struct Match { hit: TextHit, kind: str }
+
+/// Adds the matches in `b`, whose first line has number `line`. False when there is no need to go on.
+priv fn search_piece(q: Query, mut scratch: regex.Scratch, b: [u8], line: u64, path: str, rel: str, mut hits: Matches) -> bool {
+    let line_no = line
+    let line_at: u64 = 0
+    let at: u64 = 0
+    let first = true
+    // `at` is where the next search starts; `line_at` is the start of line `line_no`, never after it.
+    while at < b.len() {
+        if !q.whole && at == line_at {
+            // On to the next line that can match at all.
+            let next = if q.must is .Some(must) { must.find_bytes_at(b, at) ?? { return true } } else { regex.Span { lo: at, hi: at } }
+            line_no += lines_to(b, mut line_at, next.lo)
+            at = line_at
+        }
+        let end = if q.whole { b.len() } else { text_helpers.line_end(b, at) }
+        let base = if q.whole { 0 } else { line_at }
+        let found = q.pattern.find_bytes_at_scratch(b[base..end], at - base, mut scratch)
+        let lo = if found is .Some(s) { base + s.lo } else { end }
+        let hi = if found is .Some(s) { base + s.hi } else { end }
+        if lo == hi {
+            // Nothing, or an empty match, which has nothing to show.
+            if lo < end { at = lo + 1; continue }
+            if q.whole { return true }
+            at = next_line(b, end)
+            line_at = at
+            line_no += 1
+            continue
+        }
+        if first && !text_helpers.is_utf8(b) { return false }
+        first = false
+        line_no += lines_to(b, mut line_at, lo)
+        let kind = ""
+        if q.defined_near is .Some(near) {
+            if (lo > 0 && text_helpers.is_name(b[lo - 1])) || (hi < b.len() && text_helpers.is_name(b[hi])) { at = hi; continue }
+            let line = std.text.from_utf8_lossy(b[line_at..text_helpers.line_end(b, line_at)])
+            kind = languages.definition(line, lo - line_at, hi - line_at, languages.language_id(rel, ""), near == path) ?? { at = hi; continue }
+        }
+        if hits.matches.len() == q.limit { hits.truncated = true; return false }
+        hits.matches.push(Match { hit: hit(b, line_at, lo, hi, line_no, path, rel), kind })
+        if q.one_each { return false }
+        at = hi
+    }
+    true
+}
+
+/// Moves `line_at` to the start of the line that `at` is in. Returns how many lines that was.
+priv fn lines_to(b: [u8], mut line_at: u64, at: u64) -> u64 {
+    let n: u64 = 0
+    while true {
+        let nl = b.find_byte(line_at, at, '\n')
+        if nl >= at { break }
+        line_at = nl + 1
+        n += 1
+    }
+    n
+}
+
+/// The start of the line after the one that ends at `end`.
+priv fn next_line(b: [u8], end: u64) -> u64 { b.find_byte(end, b.len(), '\n') + 1 }

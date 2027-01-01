@@ -1,0 +1,81 @@
+/// The environment arrives whole, and a shell that fails or never answers holds up nothing.
+namespace shell_environment
+
+priv fn program(path: str, text: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+    let fd = std.sys.Fs.open(path, .Read)?
+    std.os.fchmod(fd.borrow().raw_fd(), 0o755) catch { _ => () }
+    std.sys.Fs.close(move fd)?
+}
+
+/// A shell that keeps its start-up files in `home`. `set` is their text.
+priv fn shell_at(home: str, shell: str, file: str, set: str) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    std.sys.Fs.write("$home/$file", std.bytes.of_str(set))?
+    program("$home/shell", "#!/bin/sh\nHOME='$home' ZDOTDIR='$home' exec $shell \"$$@\"\n")?
+    "$home/shell"
+}
+
+test "the environment survives noisy start-up files, new lines and spaces" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for s in [("/bin/bash", ".bash_profile"), ("/bin/zsh", ".zprofile")] {
+            if !is_program(s.0) { continue }
+            let shell = shell_at(t.path(), s.0, s.1,
+                "echo Welcome; echo oops >&2; echo 'A=not this'\nexport LINES_OF='one\ntwo=2'\nexport PATH=\"/opt/my tools:$$PATH\"\nsleep 2 &\n")?
+            let from = std.sys.Clock.now()
+            let env = user_env([("SHELL", shell), ("PATH", "/usr/bin:/bin")])
+            assert std.sys.Clock.now() - from < ENV_LIMIT_NS
+            assert env_value(env, "LINES_OF") == .Some("one\ntwo=2")
+            assert (env_value(env, "PATH") ?? "").starts_with("/opt/my tools:")
+            assert env_value(env, "A").is_none()
+            assert env_value(env, "SHLVL").is_none()
+            assert !(env_value(env, "LANG") ?? "").is_empty()
+        }
+    }
+}
+
+test "programs behind links count, and the shell is asked outside any project" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        std.sys.Fs.make_dir_all("$dir/bin")?
+        std.sys.Fs.make_dir_all("$dir/kept")?
+        program("$dir/kept/codex", "#!/bin/sh\n")?
+        std.sys.Fs.symlink("../kept/codex", "$dir/bin/codex")?
+        std.sys.Fs.symlink("nothing", "$dir/bin/goose")?
+        std.sys.Fs.symlink("../kept", "$dir/bin/aider")?
+        let env = [("PATH", "$dir/bin")]
+        assert find_program(env, "codex") == .Some("$dir/bin/codex")
+        assert find_program(env, "goose").is_none() && find_program(env, "aider").is_none()
+        let shell = shell_at(dir, "/bin/bash", ".bash_profile", "export ASKED_IN=$$PWD\n")?
+        std.sys.Fs.symlink(shell, "$dir/bin/shell")?
+        assert env_value(user_env([("SHELL", "$dir/bin/shell"), ("PATH", "/usr/bin:/bin")]), "ASKED_IN") == .Some("/")
+    }
+}
+
+test "a shell that never answers is given up after five seconds" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        program("${t.path()}/shell", "#!/bin/sh\nexec sleep 30\n")?
+        let from = std.sys.Clock.now()
+        let env = user_env([("SHELL", "${t.path()}/shell"), ("PATH", "/bin"), ("HOME", "/me")])
+        let took = std.sys.Clock.now() - from
+        assert took >= ENV_LIMIT_NS && took < ENV_LIMIT_NS + 3_000 * MS
+        assert env_value(env, "PATH") == .Some("/opt/homebrew/bin:/usr/local/bin:/me/.local/bin:/bin")
+    }
+}
+
+test "a shell that fails leaves the core's own environment" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        program("${t.path()}/shell", "#!/bin/sh\necho sorry; exit 1\n")?
+        let env = user_env([("SHELL", "${t.path()}/shell"), ("PATH", "/usr/local/bin:/bin"), ("LANG", "de_DE.UTF-8"), ("OWN", "1")])
+        assert env_value(env, "PATH") == .Some("/opt/homebrew/bin:/.local/bin:/usr/local/bin:/bin")
+        assert env_value(env, "OWN") == .Some("1")
+        assert env_value(env, "LANG") == .Some("de_DE.UTF-8")
+    }
+}

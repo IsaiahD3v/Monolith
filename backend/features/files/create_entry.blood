@@ -1,0 +1,25 @@
+/// Answers `file.create` and `file.mkdir`. Never replaces anything.
+namespace files
+
+/// An empty file or a folder, and any folders missing above it.
+priv fn create(given: str, folder: bool, root: Option<str>, state: State) -> str needs { std.sys.Fs } fails { messages.Fail } {
+    let path = folder_rules.clean(given)?
+    let real = folder_rules.entry_at(path)?
+    allow(root, real, state)?
+    let above = std.path.parent(real) ?? "/"
+    std.sys.Fs.make_dir_all(above) catch {
+        e => fail if e.kind is .Exists { messages.Fail.not_dir("$above: not a folder") } else { messages.Fail.from_io(e) }
+    }
+    claim(real, folder) catch { e => fail messages.Fail.from_io(e) }
+    std.json.encode(PathResult { path })
+}
+
+/// Makes an empty file or folder; `Exists` if anything has the name already.
+priv fn claim(real: str, folder: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if folder {
+        std.sys.Fs.create_dir_mode(real, 0o777)?
+    } else {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(real), .CreateNew, 0o666)?
+        std.sys.Fs.close(move fd)?
+    }
+}

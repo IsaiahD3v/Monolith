@@ -1,0 +1,70 @@
+/// Reads a text file piece by piece, cut at line ends, so that a large one never fills the memory.
+namespace search_index
+
+/// Bigger files are left out of text search, as they are from the editor.
+priv const MAX_FILE: u64 = 20971520
+
+/// Files are read through one buffer of this size, which fits in a core's cache.
+pub const PIECE: u64 = 262144
+
+/// A line longer than a piece may grow the buffer to this; the rest of the line is passed over.
+priv const LONG_LINE: u64 = 1048576
+
+/// Runs `each` on the text of a file, piece by piece. A piece holds whole lines; `each` gets the
+/// number of its first line and returns false to stop. Big and binary files have no pieces.
+pub fn each_piece(path: str, mut data: std.bytes.Bytes, each: |[u8], u64| -> bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    if !(st.kind is .File) || st.len > MAX_FILE { return }
+    data.clear()
+    let line: u64 = 1
+    let first = true
+    while true {
+        let ended = fill(fd, mut data, PIECE)?
+        if first {
+            let head = std.num.min(data.len(), 8192)
+            if data.view_of().find_byte(0, head, 0) < head { return }
+            if data.view_of().starts_with(b"\xef\xbb\xbf") { data.consume(3) }
+            first = false
+        }
+        let end: u64 = data.len()
+        let cut = false
+        if !ended && !(std.bytes.rfind_byte(data.view_of(), '\n') is .Some(_)) { ended = fill(fd, mut data, LONG_LINE)? }
+        if ended {
+            end = data.len()
+        } else if std.bytes.rfind_byte(data.view_of(), '\n') is .Some(nl) {
+            end = nl + 1
+        } else {
+            end = data.len()
+            cut = true
+        }
+        if end == 0 || !each(data.view_of()[0..end], line) || ended { return }
+        line += std.bytes.count_byte(data.view_of()[0..end], '\n')
+        data.consume(end)
+        if cut {
+            if !skip_line(fd, mut data)? { return }
+            line += 1
+        }
+    }
+}
+
+/// Fills `data` up to `size`. True when the file ended.
+priv fn fill(fd: std.os.Fd, mut data: std.bytes.Bytes, size: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    while data.len() < size {
+        if std.sys.Fs.read_some_max(fd, mut data, size - data.len())? == 0 { return true }
+    }
+    false
+}
+
+/// Reads on until a line ends and leaves what follows in `data`. False when the file ended first.
+priv fn skip_line(fd: std.os.Fd, mut data: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    while true {
+        let ended = fill(fd, mut data, PIECE)?
+        let nl = data.view_of().find_byte(0, data.len(), '\n')
+        if nl < data.len() { data.consume(nl + 1); return true }
+        if ended { return false }
+        data.clear()
+    }
+    false
+}

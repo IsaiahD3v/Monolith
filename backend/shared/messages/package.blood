@@ -1,0 +1,5 @@
+/// What goes between the app and the core: requests, answers, events and failures. Pure code.
+Package {
+    name: "messages"
+    caps: []
+}

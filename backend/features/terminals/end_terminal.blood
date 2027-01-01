@@ -1,0 +1,48 @@
+/// Ends a program and tells the app how it ended.
+namespace terminals
+
+/// Asks the program to go, and sees to it that it does. Its output is no longer wanted, but is
+/// still read: on macOS a program can't finish exiting while its output is unread.
+priv fn hang_up(mut s: State, i: u64, now: u64, kill_at: u64) needs { pty.PtySys, std.sys.Poll } {
+    if s.live[i].closing {
+        s.live[i].kill_at = std.num.min(s.live[i].kill_at, kill_at)
+        return
+    }
+    s.live[i].closing = true
+    s.live[i].kill_at = kill_at
+    s.live[i].paused = false
+    s.live[i].out.clear()
+    s.live[i].input.clear()
+    s.live[i].pty.signal(.Hangup) catch { std.sys.IoError { .. } => () }
+    rewatch(mut s.poller, mut s.live[i])
+    s.check_gap = MS
+    s.check_at = now + MS
+}
+
+/// The last word on a terminal: rest of the output, `term.exit`, and the PTY is closed.
+priv fn finish(mut s: State, i: u64, out: std.sync.Sink<str>, spare: std.sync.Channel<str>, now: u64) needs {
+    pty.PtySys, std.os.Libc, std.sys.ProcSys, std.sys.Poll
+} {
+    flush(mut s.live[i], mut s.buffers, out, spare, now)
+    std.sys.Poll.deregister(mut s.poller, s.live[i].fd) catch { std.sys.IoError { .. } => () }
+    let .Some(t) = s.live.try_remove(i) else { return }
+    let Live { id, pty: child, closing, killed, kill_at, exit, .. } = move t
+    let status = exit ?? .Unknown
+    let pgid = child.process_id().raw().to_i32()
+    // Its status is known, so this only closes the descriptor.
+    let _ = pty.Pty.close(move child)
+    if find_info(s, id) is .Some(k) { s.infos[k].over = .Some(status) }
+    if closing && !killed && signal_group(pgid, 0) { s.strays.push(Stray { pgid, kill_at }) }
+    let how = match status {
+        .Exited(code) => ",\"code\":$code"
+        .Signaled(sig) => ",\"signal\":$sig"
+        .Unknown => ""
+    }
+    say(out, messages.event_line("term.exit", "{\"term_id\":\"$id\"$how}"))
+}
+
+/// Sends `sig` to a process group. False when nobody is in it. Signal 0 only asks.
+priv fn signal_group(pgid: i32, sig: i32) -> bool needs { std.sys.ProcSys } {
+    if pgid <= 1 { return false }
+    std.sys.ProcSys.kill(-pgid, sig) == 0
+}

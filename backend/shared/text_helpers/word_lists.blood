@@ -1,0 +1,15 @@
+/// Lists of words kept as one text with spaces.
+namespace text_helpers
+
+/// Whether `word` is one of the words in `list`.
+pub fn has_word(list: str, word: str) -> bool {
+    let l: [u8] = list
+    let w: [u8] = word
+    let from: u64 = 0
+    while from < l.len() {
+        let to = l.find_byte(from, l.len(), ' ')
+        if std.bytes.cmp(l[from..to], w) is .Equal { return true }
+        from = to + 1
+    }
+    false
+}

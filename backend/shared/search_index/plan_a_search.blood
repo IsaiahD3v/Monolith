@@ -1,0 +1,68 @@
+/// Asks the index which files can't have a text in them.
+namespace search_index
+
+/// The answer to one query. It is asked about each file in the order of the walk.
+pub struct Plan {
+    /// The index's table of files, and where the next one starts in it.
+    priv table: std.bytes.Bytes
+    priv at: u64
+    priv next: u64
+    priv files: u64
+    /// One bit for each file that may match.
+    priv may: Vec<u64>
+}
+
+/// What the index of `root` says about a query. Every match has, for each entry of `needed`, one of
+/// its texts in it, ignoring the case of ASCII letters. Nothing when there is no usable index, or
+/// when it can't help.
+pub fn plan(root: str, env: [(str, str)], needed: [Vec<str>]) -> Option<Plan> needs { std.sys.Fs } {
+    let grams: Vec<Vec<Vec<u64>>> = []
+    for texts in needed {
+        let choice: Vec<Vec<u64>> = []
+        for t in texts { choice.push(buckets_in(t)) }
+        if !choice.is_empty() && !choice.any({ c => c.is_empty() }) { grams.push(choice) }
+    }
+    if grams.is_empty() { return .None }
+    let Some((_, place)) = place_of(root, env) else { return .None }
+    plan_at(place, grams)
+}
+
+/// The plan without an index: every file has to be searched.
+pub fn no_plan() -> Plan { Plan { table: std.bytes.Bytes.new(), at: 0, next: 0, files: 0, may: [] } }
+
+/// 0 when `rel` has to be searched. Otherwise it can't match as long as its `stamp_of` is this.
+/// `rel` must come after the one asked about before, in the order of the walk.
+pub fn Plan.stamp_to_skip(mut p: Plan, rel: str) -> u64 {
+    let stamp = stamp_for(mut p, rel)
+    if stamp == 0 { return 0 }
+    let own = p.next - 1
+    if p.may[own >> 6] >> (own & 63) & 1 == 1 { 0 } else { stamp }
+}
+
+/// The stamp `rel` had when the index was built, 0 when the index doesn't know it.
+priv fn stamp_for(mut p: Plan, rel: str) -> u64 {
+    let t = p.table.view_of()
+    while p.next < p.files && p.at + 10 <= t.len() {
+        let end = p.at + 10 + std.bytes.load_u16_le(t, p.at + 8).to_u64()
+        if end > t.len() { break }
+        let order = in_order(t[p.at + 10..end], rel)
+        if order is .Greater { return 0 }
+        let stamp = std.bytes.load_u64_le(t, p.at)
+        p.at = end
+        p.next += 1
+        if order is .Equal { return stamp }
+    }
+    0
+}
+
+/// The buckets of all grams of `text`.
+priv fn buckets_in(text: str) -> Vec<u64> {
+    let b: [u8] = text
+    let out: Vec<u64> = []
+    if b.len() < 3 { return out }
+    for i in 0..b.len() - 2 {
+        let k = bucket_of(folded(b[i]) | folded(b[i + 1]) << 8 | folded(b[i + 2]) << 16)
+        if !out.contains(k) { out.push(k) }
+    }
+    out
+}

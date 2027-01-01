@@ -1,0 +1,11 @@
+/// How a file's kind and times are written for the app, and how the temporary file of a save is called.
+namespace folder_rules
+
+/// Start of the name of the temporary file of a save. The watcher leaves these out.
+pub const TEMP_PREFIX: str = ".monolith-save-"
+
+pub fn kind_name(k: std.sys.FileKind) -> str {
+    match k { .Dir => "dir", .Symlink => "symlink", .File | .Other => "file" }
+}
+
+pub fn millis(t: std.time.Timestamp) -> i64 { t.ns.div_floor(1_000_000) }

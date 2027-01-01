@@ -1,0 +1,9 @@
+/// The rules for paths in the open folder: what a path may be, and what counts as ignored.
+Package {
+    name: "folder_rules"
+    caps: [.Env, .Fs]
+    deps: [
+        Dep { name: "messages", caps: [] }
+        Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+    ]
+}

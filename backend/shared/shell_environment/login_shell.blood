@@ -1,0 +1,8 @@
+/// Which shell the user has.
+namespace shell_environment
+
+pub fn login_shell(env: [(str, str)]) -> str needs { std.sys.Fs } {
+    let shell = env_value(env, "SHELL") ?? ""
+    if is_program(shell) { return shell }
+    if is_program("/bin/zsh") { "/bin/zsh" } else { "/bin/sh" }
+}

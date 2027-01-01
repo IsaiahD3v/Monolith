@@ -1,0 +1,64 @@
+/// Step 1 of a request: reads it from stdin and puts it in the queue its route names.
+namespace program
+
+priv const VERSION: str = "0.1.0"
+
+/// Reads requests until stdin closes or `core.shutdown` comes, whose id it returns.
+priv fn read_all(c: Core) -> Option<u64> needs { std.sys.Stdio } {
+    let lines = Lines.new(MAX_LINE)
+    let r = messages.Request.new()
+    loop {
+        let n = std.sys.Stdio.read_in(mut lines.buf) catch { _ => 0 }
+        loop {
+            let cut = lines.next()
+            if cut is .More {
+                if n > 0 { break }
+                let .Some(last) = lines.last() else { return .None }
+                let _ = take(c, lines, last, mut r)
+                return .None
+            }
+            if take(c, lines, cut, mut r) is .Some(id) { return .Some(id) }
+        }
+    }
+}
+
+/// Handles one line, read into `r`. Returns the id when it asks to shut down.
+priv fn take(c: Core, lines: Lines, cut: Cut, mut r: messages.Request) -> Option<u64> {
+    let .Line { from, to } = cut else {
+        c.send(messages.err_line(.None, messages.Fail.too_large("a line may be at most $MAX_LINE bytes")))
+        return .None
+    }
+    messages.parse(lines.buf.view_range(from, to), mut r) catch {
+        bad => { c.send(messages.err_line(bad.id, bad.reason)); return .None }
+    }
+    match route(r.method) {
+        .Hello => c.send(messages.ok_line(r.id, hello()))
+        .Shutdown => return .Some(r.id)
+        .Queue(lane) => {
+            let job = Job { id: r.id, method: r.method.clone(), params: std.mem.replace(mut r.params, "") }
+            match lane {
+                .Changes => { let _ = c.changes.send(move job) }
+                .Shell => { let _ = c.shell.send(move job) }
+                .Tools => { let _ = c.tools.send(move job) }
+                .Git => { let _ = c.git.send(move job) }
+                .Account => { let _ = c.account.send(move job) }
+                .Search => c.start_search(move job)
+                .Reads => { let _ = c.reads.send(move job) }
+            }
+        }
+        .Term => {
+            let cmd = terminals.request(r.id, r.method, r.params) catch {
+                f => { c.send(messages.err_line(.Some(r.id), f)); return .None }
+            }
+            c.host.send(move cmd)
+        }
+        .Unknown => c.send(messages.err_line(.Some(r.id), messages.Fail.unknown_method(r.method)))
+    }
+    .None
+}
+
+@derive(std.Json) priv struct HelloResult { name: str, version: str, protocol: u32, pid: u32 }
+
+priv fn hello() -> str {
+    std.json.encode(HelloResult { name: "monolith-core", version: VERSION, protocol: 1, pid: std.os.current_pid() })
+}

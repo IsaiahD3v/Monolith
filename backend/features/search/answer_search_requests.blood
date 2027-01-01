@@ -1,0 +1,19 @@
+/// Hands each `search.*` request to the file here that does the job.
+namespace search
+
+/// When `stop` gets set it answers at once with what it has, marked as truncated.
+pub fn handle(method: str, params_json: str, root: Option<str>, env: Vec<(str, str)>, changed: folder_scan.Changed, stop: std.sync.WaitFlag) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { messages.Fail } {
+    let dir = folder_scan.opened(root)?
+    match method {
+        "search.files" => {
+            let p = messages.decode<FilesParams>(params_json)?
+            std.json.encode<FileHits>(search_files(dir, p.query, p.limit ?? 50, env, stop))
+        },
+        "search.text" => {
+            let p = messages.decode<folder_scan.TextParams>(params_json)?
+            let hits = search_text(dir, p, env, changed, stop) catch { regex.Refused { why, .. } => fail messages.Fail.bad_request("This pattern can't be used: $why") }
+            std.json.encode<TextHits>(hits)
+        },
+        _ => { fail messages.Fail.unknown_method(method) },
+    }
+}

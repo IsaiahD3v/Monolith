@@ -1,0 +1,19 @@
+/// Sends lines to the app and uses their memory again, so that typing needs no new memory.
+namespace terminals
+
+priv fn say(out: std.sync.Sink<str>, move line: str) { let _ = out.send(move line) }
+
+/// An empty line, one that has come back if there is one. Every line has the room of a small event,
+/// so it doesn't matter which one that is.
+priv fn blank(spare: std.sync.Channel<str>) -> str {
+    let line = spare.try_recv() catch { _ => "" }
+    line.clear()
+    std.text.reserve(mut line, SMALL_LINE)
+    line
+}
+
+priv fn answer(out: std.sync.Sink<str>, spare: std.sync.Channel<str>, id: u64) {
+    let line = blank(spare)
+    messages.push_ok(mut line, id, "{}")
+    say(out, move line)
+}

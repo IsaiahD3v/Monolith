@@ -1,0 +1,70 @@
+/// Starts a program in a new terminal.
+namespace terminals
+
+priv fn open(mut s: State, id: u64, o: Open, out: std.sync.Sink<str>, now: u64) needs {
+    pty.PtySys, std.os.Libc, std.sys.Poll, std.sys.Fs
+} {
+    try {
+        let old = replaced(s, o)?
+        let env = s.env.clone() ?? []
+        let term_id = "t${s.next}"
+        let (child, title) = start(o, move env)?
+        let fd = child.wait_handle().as_raw_fd() ?? -1
+        let pid = child.process_id().raw()
+        if old is .Some(i) { let _ = s.infos.try_remove(i) }
+        let quoted = messages.quote(title)
+        s.infos.push(Info { id: term_id.clone(), title, kind: o.kind.clone(), pid, over: .None })
+        let t = Live {
+            id: term_id.clone(), token: s.next, fd, pty: move child, run: o.kind == "run",
+            out: std.bytes.Bytes.new(), input: std.bytes.Bytes.new(),
+        }
+        s.next += 1
+        rewatch(mut s.poller, mut t)
+        s.live.push_linear(move t)
+        stir(mut s, now)
+        let rest = match o.run {
+            .Some(command) => "\"command\":${messages.quote(command)}"
+            .None => "\"pid\":$pid"
+        }
+        say(out, messages.ok_line(id, "{\"term_id\":\"$term_id\",\"title\":$quoted,$rest}"))
+    } catch {
+        messages.Fail { code, message } => say(out, messages.err_line(.Some(id), messages.Fail { code, message }))
+    }
+}
+
+/// The index of the finished terminal that `o` replaces.
+priv fn replaced(s: State, o: Open) -> Option<u64> fails { messages.Fail } {
+    let .Some(term_id) = o.replaces else { return .None }
+    let .Some(i) = find_info(s, term_id) else { fail messages.Fail.no_term("no terminal $term_id") }
+    if s.infos[i].over.is_none() { fail messages.Fail.bad_request("$term_id is still running; close it first") }
+    .Some(i)
+}
+
+/// Starts the program of `o`. Answers it with the terminal's title.
+priv fn start(o: Open, move env: Vec<(str, str)>) -> (pty.Pty, str) needs {
+    pty.PtySys, std.os.Libc, std.sys.Fs
+} fails { messages.Fail } {
+    let argv: Vec<str> = if o.command.is_empty() { [shell_environment.login_shell(env), "-l"] } else { o.command.clone() }
+    let program = argv[0].clone()
+    let cwd = if o.cwd.is_empty() { shell_environment.env_value(env, "HOME") ?? "/" } else { o.cwd.clone() }
+    let is_dir = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(cwd))?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+    if !is_dir { fail messages.Fail.not_found("no folder $cwd") }
+    shell_environment.set_env(mut env, "TERM", "xterm-256color")
+    shell_environment.set_env(mut env, "COLORTERM", "truecolor")
+    shell_environment.set_env(mut env, "TERM_PROGRAM", "Monolith")
+    shell_environment.set_env(mut env, "PWD", cwd)
+    let options = pty.SpawnOptions { cwd, env: .Clear(move env), size: size(o.cols, o.rows) }
+    let child = pty.Pty.spawn(program, argv.view_of()[1..argv.len()], options) catch {
+        std.sys.IoError { kind, .. } => match kind {
+            .NotFound => fail messages.Fail.not_found("$program is not installed or not on your PATH")
+            .Denied | .NotPermitted => fail messages.Fail.permission("$program can't be run")
+            _ => fail messages.Fail.io("$program did not start: ${kind.message()}")
+        }
+    }
+    let fd = child.wait_handle().as_raw_fd() ?? -1
+    std.os.fcntl_nonblocking(fd, true) catch { std.os.Errno { .. } => () }
+    let title = if o.title.is_empty() { base_name(program) } else { o.title.clone() }
+    (move child, title)
+}
+
+priv fn base_name(path: str) -> str { std.path.file_name_in(.Posix, path) ?? path.clone() }

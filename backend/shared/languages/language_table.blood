@@ -1,0 +1,102 @@
+/// Every language: its name, its files, how it is coloured, run and installed. Add a language here.
+namespace languages
+
+/// `exts`, `files` and `shebangs` are lists separated by spaces.
+///
+/// `run` lists the programs that can run the file, best first, separated by `|`; the words after a
+/// program's name are arguments that go before the path. An empty `run` means "not runnable".
+///
+/// With `build`, the program is a compiler and `build` is the shell line that uses it. In it `$1` is
+/// the file, `$2` the compiler, `$3` the program named by `also`, and `$d` a private temporary folder.
+/// The line is a constant: a path never becomes part of it.
+priv struct Language {
+    id: str,
+    name: str,
+    exts: str = "",
+    files: str = "",
+    shebangs: str = "",
+    /// The language's name in the official `syntax` package. Empty: no colours.
+    lexer: str = "",
+    run: str = "",
+    build: str = "",
+    also: str = "",
+    /// How to get what is missing.
+    get: str = "",
+    /// The program to name when none is installed. Empty: the first in `run`.
+    want: str = "",
+}
+
+pub const CLT: str = "xcode-select --install"
+priv const JAVA: str = "java|/opt/homebrew/opt/openjdk/bin/java|/usr/local/opt/openjdk/bin/java"
+
+pub const LANGUAGES: [Language; 57] = [
+    // Run by an interpreter.
+    Language { id: "python", name: "Python", exts: "py pyw pyi", shebangs: "python uv", lexer: "python", run: "python3|python", get: CLT },
+    Language { id: "javascript", name: "JavaScript", exts: "js mjs cjs", shebangs: "node", lexer: "jsx", run: "node|bun|deno run -A", get: "brew install node" },
+    Language { id: "jsx", name: "JavaScript JSX", exts: "jsx", lexer: "jsx", run: "bun|tsx|deno run -A", get: "brew install oven-sh/bun/bun" },
+    Language { id: "typescript", name: "TypeScript", exts: "ts mts cts", shebangs: "deno bun tsx ts-node", lexer: "ts", run: "tsx|bun|deno run -A|node", get: "brew install node", want: "node" },
+    Language { id: "tsx", name: "TypeScript JSX", exts: "tsx", lexer: "tsx", run: "bun|tsx|deno run -A", get: "brew install oven-sh/bun/bun" },
+    Language { id: "shell", name: "Shell", exts: "sh bash command ksh", files: ".bashrc .bash_profile .profile", shebangs: "bash sh ksh dash", lexer: "sh", run: "bash|sh" },
+    Language { id: "zsh", name: "Zsh", exts: "zsh", files: ".zshrc .zshenv .zprofile", shebangs: "zsh", lexer: "sh", run: "zsh", get: "brew install zsh" },
+    Language { id: "fish", name: "Fish", exts: "fish", shebangs: "fish", lexer: "sh", run: "fish", get: "brew install fish" },
+    Language { id: "ruby", name: "Ruby", exts: "rb rake gemspec", files: "Gemfile Rakefile Podfile Brewfile", shebangs: "ruby", lexer: "python", run: "ruby", get: "brew install ruby" },
+    Language { id: "perl", name: "Perl", exts: "pl pm", shebangs: "perl", lexer: "python", run: "perl", get: "brew install perl" },
+    Language { id: "php", name: "PHP", exts: "php", shebangs: "php", lexer: "generic", run: "php", get: "brew install php" },
+    Language { id: "lua", name: "Lua", exts: "lua", shebangs: "lua luajit", run: "lua|luajit", get: "brew install lua" },
+    Language { id: "r", name: "R", exts: "r", shebangs: "Rscript", lexer: "python", run: "Rscript", get: "brew install r" },
+    Language { id: "julia", name: "Julia", exts: "jl", shebangs: "julia", lexer: "python", run: "julia", get: "brew install julia" },
+    Language { id: "elixir", name: "Elixir", exts: "ex exs", shebangs: "elixir", lexer: "python", run: "elixir", get: "brew install elixir" },
+    Language { id: "haskell", name: "Haskell", exts: "hs", shebangs: "runghc runhaskell", run: "runghc|runhaskell", get: "brew install ghc" },
+    Language { id: "dart", name: "Dart", exts: "dart", lexer: "generic", run: "dart", get: "brew install dart-sdk" },
+    Language { id: "java", name: "Java", exts: "java", lexer: "generic", run: JAVA, get: "brew install openjdk" },
+    Language { id: "kotlin-script", name: "Kotlin Script", exts: "kts", lexer: "kotlin", run: "kotlinc -script", get: "brew install kotlin" },
+    Language { id: "csharp", name: "C#", exts: "cs", lexer: "generic", run: "dotnet run --file", get: "brew install dotnet" },
+    Language { id: "blood", name: "Blood", exts: "blood", shebangs: "blood", lexer: "blood", run: "blood run", get: "see https://blood-lang.org" },
+    Language { id: "applescript", name: "AppleScript", exts: "applescript scpt", shebangs: "osascript", run: "osascript" },
+    Language { id: "makefile", name: "Makefile", exts: "mk mak", files: "Makefile makefile GNUmakefile", shebangs: "make", lexer: "sh", run: "make -f", get: CLT },
+    Language { id: "html", name: "HTML", exts: "html htm xhtml", run: "open" },
+    // Built first, then run.
+    Language { id: "swift", name: "Swift", exts: "swift", shebangs: "swift", lexer: "swift", run: "swiftc", get: CLT,
+        build: r#"p=; grep -Eq '^[[:space:]]*@main([[:space:]]|$)' "$1" && p=-parse-as-library; "$2" -module-name monolith_run $p -o "$d/main" "$1" && "$d/main""# },
+    Language { id: "c", name: "C", exts: "c", lexer: "c", run: "cc|clang|gcc", get: CLT,
+        build: r#""$2" -Wall -o "$d/main" "$1" -lm && "$d/main""# },
+    Language { id: "cpp", name: "C++", exts: "cpp cc cxx c++", lexer: "cpp", run: "c++|clang++|g++", get: CLT,
+        build: r#""$2" -std=c++20 -Wall -o "$d/main" "$1" && "$d/main""# },
+    Language { id: "objc", name: "Objective-C", exts: "m mm", lexer: "objc", run: "clang", get: CLT,
+        build: r#""$2" -fobjc-arc -fmodules -framework Foundation -lc++ -o "$d/main" "$1" && "$d/main""# },
+    Language { id: "rust", name: "Rust", exts: "rs", lexer: "rust", run: "rustc", get: "brew install rust",
+        build: r#""$2" --edition 2024 --crate-name monolith_run -o "$d/main" "$1" && "$d/main""# },
+    Language { id: "go", name: "Go", exts: "go", lexer: "generic", run: "go", get: "brew install go",
+        build: r#""$2" build -o "$d/main" "$1" && "$d/main""# },
+    Language { id: "kotlin", name: "Kotlin", exts: "kt", lexer: "kotlin", run: "kotlinc", also: JAVA, get: "brew install kotlin",
+        build: r#""$2" "$1" -include-runtime -d "$d/main.jar" && "$3" -jar "$d/main.jar""# },
+    Language { id: "zig", name: "Zig", exts: "zig", lexer: "rust", run: "zig", get: "brew install zig",
+        build: r#""$2" run --cache-dir "$d" "$1""# },
+    Language { id: "scala", name: "Scala", exts: "scala sc", lexer: "generic", run: "scala", get: "brew install scala",
+        build: r#""$2" run --workspace "$d" "$1""# },
+    // Recognised only.
+    Language { id: "c-header", name: "C Header", exts: "h hpp hh hxx", lexer: "cpp" },
+    Language { id: "json", name: "JSON", exts: "json jsonc json5 webmanifest ipynb", files: ".prettierrc .babelrc .eslintrc", lexer: "json" },
+    Language { id: "yaml", name: "YAML", exts: "yaml yml", lexer: "yaml" },
+    Language { id: "toml", name: "TOML", exts: "toml", files: "Cargo.lock Pipfile", lexer: "toml" },
+    Language { id: "config", name: "Config", exts: "ini cfg conf env properties editorconfig xcconfig", files: ".env .gitignore .gitattributes .gitconfig .gitmodules .ignore .dockerignore .editorconfig .npmrc", lexer: "toml" },
+    Language { id: "xml", name: "XML", exts: "xml svg plist xsd xsl storyboard xib entitlements" },
+    Language { id: "vue", name: "Vue", exts: "vue" },
+    Language { id: "svelte", name: "Svelte", exts: "svelte" },
+    Language { id: "css", name: "CSS", exts: "css", lexer: "c" },
+    Language { id: "scss", name: "SCSS", exts: "scss less", lexer: "c" },
+    Language { id: "markdown", name: "Markdown", exts: "md markdown mdx" },
+    Language { id: "sql", name: "SQL", exts: "sql", lexer: "sql" },
+    Language { id: "diff", name: "Diff", exts: "diff patch", lexer: "diff" },
+    Language { id: "dockerfile", name: "Dockerfile", exts: "dockerfile", files: "Dockerfile Containerfile", lexer: "sh" },
+    Language { id: "graphql", name: "GraphQL", exts: "graphql gql", lexer: "generic" },
+    Language { id: "protobuf", name: "Protocol Buffers", exts: "proto", lexer: "generic" },
+    Language { id: "terraform", name: "Terraform", exts: "tf tfvars hcl", lexer: "generic" },
+    Language { id: "cmake", name: "CMake", exts: "cmake", files: "CMakeLists.txt", lexer: "toml" },
+    Language { id: "powershell", name: "PowerShell", exts: "ps1 psm1", shebangs: "pwsh" },
+    Language { id: "erlang", name: "Erlang", exts: "erl hrl", shebangs: "escript" },
+    Language { id: "ocaml", name: "OCaml", exts: "ml mli", shebangs: "ocaml" },
+    Language { id: "latex", name: "LaTeX", exts: "tex sty cls bib" },
+    Language { id: "csv", name: "CSV", exts: "csv tsv" },
+    Language { id: "text", name: "Plain Text", exts: "txt text log" },
+]

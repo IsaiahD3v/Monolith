@@ -1,0 +1,34 @@
+/// Agents are found on the user's path, and only programs count.
+namespace agents
+
+priv fn program(path: str, text: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+    let fd = std.sys.Fs.open(path, .Read)?
+    std.os.fchmod(fd.borrow().raw_fd(), 0o755) catch { _ => () }
+    std.sys.Fs.close(move fd)?
+}
+
+@derive(std.Json) priv struct Found { id: str, name: str, command: Vec<str>, installed: bool, path: Option<str> = .None, install_hint: str }
+@derive(std.Json) priv struct AllFound { agents: Vec<Found> }
+
+test "agents are found on the user's path, and only programs count" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        // Would leave a mark if it was ever run.
+        program("${t.path()}/goose", "#!/bin/sh\ntouch '${t.path()}/ran'\n")?
+        std.sys.Fs.write("${t.path()}/codex", std.bytes.of_str("not a program"))?
+        let all = std.json.decode<AllFound>(agents_json([("PATH", "/no/such:${t.path()}")]))?
+        assert all.agents.len() == 7
+        for a in all.agents {
+            assert a.installed == (a.id == "goose")
+            assert a.installed == a.path.is_some()
+            assert !a.name.is_empty() && !a.install_hint.is_empty()
+            if a.id == "goose" {
+                assert a.path == .Some("${t.path()}/goose")
+                assert a.command == ["goose", "session"]
+            }
+        }
+        assert !std.sys.Fs.exists("${t.path()}/ran")?
+    }
+}

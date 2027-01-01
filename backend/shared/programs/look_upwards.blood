@@ -1,0 +1,12 @@
+/// Finds the folder above a file that has a certain file in it, such as Cargo.toml.
+namespace programs
+
+/// The nearest folder above `path` that holds `rel`.
+pub fn find_up(path: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    let folder = text_helpers.parent(path)
+    while folder != "/" {
+        if file_stat("$folder/$rel") is .Some { return .Some(folder) }
+        folder = text_helpers.parent(folder)
+    }
+    .None
+}

@@ -1,0 +1,8 @@
+/// What the `syntax` package calls a language.
+namespace languages
+
+/// `""` when it has no colours.
+pub fn lexer_of(language: str) -> str {
+    for l in LANGUAGES { if l.id == language { return l.lexer.clone() } }
+    ""
+}

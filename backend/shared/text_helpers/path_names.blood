@@ -1,0 +1,14 @@
+/// The name at the end of a path, and the folder before it.
+namespace text_helpers
+
+pub fn base_name(path: str) -> view str {
+    let b: [u8] = path
+    let at: u64 = b.len()
+    while at > 0 && b[at - 1] != '/' { at -= 1 }
+    path[at..path.len()]
+}
+
+pub fn parent(path: str) -> str {
+    let n = path.len() - base_name(path).len()
+    if n <= 1 { "/" } else { path[0..n - 1].clone() }
+}

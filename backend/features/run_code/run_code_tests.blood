@@ -1,0 +1,48 @@
+/// Small programs are really run, under the strangest names.
+namespace run_code
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+priv struct Ran { code: u8, out: str }
+
+priv fn run_file(path: str) -> Ran needs { std.sys.Fs, std.sys.Process } fails { messages.Fail, std.sys.IoError } {
+    let plan = plan_run(path, [("PATH", "/usr/local/bin:/usr/bin:/bin")])?
+    let cmd = std.sys.command(plan.argv[0])
+    cmd.args = plan.argv.view_of()[1..plan.argv.len()].to_vec()
+    cmd.cwd = plan.cwd.clone()
+    let done = std.sys.Process.run(cmd) catch { std.sys.Nonzero { output } => output, _ => ? }
+    let code = match done.status { .Code { code } => code, _ => 255 }
+    Ran { code, out: done.stdout.clone() }
+}
+
+test "run plans survive any file name and pass on the exit code" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for name in ["plain", "a b", "it's", "$(touch pwned)", "`touch pwned`", "-rf", "new\nline", "q\"q", "é😀", ";x&"] {
+            let sh = t.join("$name.sh")?
+            put(sh, "echo hi; exit 3\n")?
+            let r = run_file(sh)?
+            assert r.code == 3 && r.out == "hi\n"
+            let c = t.join("$name.c")?
+            put(c, "#include <stdio.h>\nint main(void) { puts(\"hi\"); return 3; }\n")?
+            let r = run_file(c)?
+            assert r.code == 3 && r.out == "hi\n"
+            std.sys.Fs.remove(sh)?
+            std.sys.Fs.remove(c)?
+        }
+        assert std.sys.Fs.list(t.path())?.len() == 0
+    }
+}
+
+test "a failed build runs nothing" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let c = t.join("bad.c")?
+        put(c, "int main(void) { return x; }\n")?
+        assert run_file(c)?.code == 1
+    }
+}

@@ -1,0 +1,38 @@
+/// How an index file is laid out.
+///
+/// The index of a project: which files have which three bytes in a row ("grams").
+///
+/// One file. All numbers are little-endian; every part ends with its own CRC-32C, which is checked
+/// before the part is used, so damage only costs speed.
+///
+///     segments    one for each GROUP files, starting on a 16 KiB boundary:
+///                 PAGES + 1 u32 offsets, then the pages. A page holds the lists of LISTS buckets:
+///                 LISTS + 1 u16 offsets, then for each bucket the files that have it, as deltas in
+///                 LEB128, or as one bit for each file when that is shorter
+///     table       a u64 offset for each segment, then for each file: u64 stamp, u16 length, path
+///     footer      FOOTER bytes
+namespace search_index
+
+priv const GROUP: u64 = 2048
+priv const PAGES: u64 = 1024
+priv const LISTS: u64 = 128
+priv const BUCKETS: u64 = 131072
+
+/// A list as bits: one for each file of a segment.
+priv const BITS: u64 = 256
+
+priv const FOOTER: u64 = 48
+priv const MAGIC: u64 = 0x31786469_6f696c6f
+priv fn folded(c: u8) -> u64 { if c >= 'A' && c <= 'Z' { c.to_u64() + 32 } else { c.to_u64() } }
+
+/// The bucket of three bytes, already folded: `a | b << 8 | c << 16`.
+priv fn bucket_of(gram: u64) -> u64 { ((gram * 2654435761) & 0xffffffff) >> 15 }
+
+/// The order of the walk: by name, folder by folder.
+priv fn in_order(a: [u8], b: [u8]) -> Ordering {
+    let n = std.bytes.common_prefix_len(a, b)
+    if n == a.len() || n == b.len() { return a.len().cmp(b.len()) }
+    let x = if a[n] == '/' { 0 } else { a[n] }
+    let y = if b[n] == '/' { 0 } else { b[n] }
+    x.cmp(y)
+}

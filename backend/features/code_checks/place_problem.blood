@@ -1,0 +1,33 @@
+/// Turns a tool's line and column into the part of the text to underline.
+namespace code_checks
+
+/// The place, widened to the word that starts there.
+priv fn push_place(mut out: Vec<Problem>, source: Vec<str>, row: u64, column: u64, in_bytes: bool, severity: str, message: str) {
+    // Tools point behind the last line when something is missing at the end.
+    if row > source.len() { push_row(mut out, source, row, message); return }
+    let line: [u8] = source[std.num.max(row, 1) - 1]
+    let at: u64 = 0
+    if in_bytes { at = std.num.min(std.num.max(column, 1) - 1, line.len()) } else {
+        let left = std.num.max(column, 1) - 1
+        while left > 0 && at < line.len() { at += 1; while at < line.len() && line[at] >= 128 && line[at] < 192 { at += 1 }; left -= 1 }
+    }
+    at = char_start_or_end(line, at)
+    let end = at
+    while end < line.len() && text_helpers.is_name(line[end]) { end += 1 }
+    if end == at && at < line.len() { end += 1; while end < line.len() && line[end] >= 128 && line[end] < 192 { end += 1 } }
+    // At the end of a line: the last letter before it, so that there is something to underline.
+    if end == at && at > 0 { at = text_helpers.char_start(line, at - 1) }
+    out.push(Problem { line: std.num.max(row, 1), column: text_helpers.utf16_len(line[0..at]) + 1, length: std.num.max(text_helpers.utf16_len(line[at..end]), 1), severity: severity.clone(), message: message.clone() })
+}
+
+priv fn char_start_or_end(b: [u8], at: u64) -> u64 { if at >= b.len() { b.len() } else { text_helpers.char_start(b, at) } }
+
+/// The whole line, without its indent. The last one with text if `row` is behind it.
+priv fn push_row(mut out: Vec<Problem>, source: Vec<str>, row: u64, message: str) {
+    let n = std.num.min(std.num.max(row, 1), source.len())
+    while n > 1 && source[n - 1].trim().is_empty() { n -= 1 }
+    let line = source[n - 1]
+    let trimmed = line.trim()
+    let indent = line.len() - line.trim_start().len()
+    out.push(Problem { line: n, column: indent + 1, length: std.num.max(text_helpers.utf16_len(trimmed), 1), severity: "error", message: message.clone() })
+}

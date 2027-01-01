@@ -1,0 +1,15 @@
+/// Finds a language's tool, and leaves out the ones that would only open a window on a Mac.
+namespace programs
+
+/// On the PATH, else what Monolith installed beside it. On a Mac without Apple's command line tools, programs such as
+/// `/usr/bin/python3` only open a window that offers them; nobody who is typing asked for that.
+pub fn tool_at(name: str, language: str, env: [(str, str)]) -> Option<str> needs { std.sys.Fs } {
+    let get = ""
+    for l in languages.LANGUAGES { if l.id == language { get = l.get.clone() } }
+    let at = which(name, env) ?? kept(name, env, get) ?? { return .None }
+    if std.os.macos() && at.starts_with("/usr/bin/") && text_helpers.has_word("python3 clang swiftc swift clang-format git", name) {
+        let there = is_program("/Library/Developer/CommandLineTools$at") || is_dir("/Applications/Xcode.app/Contents/Developer")
+        if !there { return .None }
+    }
+    .Some(at)
+}

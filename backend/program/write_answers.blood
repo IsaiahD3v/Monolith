@@ -1,0 +1,34 @@
+/// Step 5: the only place that writes to stdout.
+namespace program
+
+/// Longer lines are not kept for reuse.
+priv const MAX_SPARE: u64 = 131072
+
+/// The only place that writes to stdout. Lines that are ready together go out in one write.
+priv fn write_all(c: Core) needs { std.sys.Stdio } {
+    defer c.out_done.count_down()
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let line = c.out.recv() catch { _ => return }
+        loop {
+            buf.push_str(line)
+            buf.push_byte('\n')
+            // Used lines go back to the terminals, so that an echo needs no new memory.
+            if line.len() <= MAX_SPARE {
+                line.clear()
+                let _ = c.spare.try_send(move line)
+            } else { line = "" }
+            if buf.len() > 262144 { break }
+            match c.out.try_recv() {
+                .Ok(more) => line = more
+                .Err(_) => break
+            }
+        }
+        std.sys.Stdio.write_out_no_sigpipe(buf.view_of()) catch { _ => return }
+        // A big answer must not stay in memory: give it back to the system.
+        if buf.cap() > 1048576 {
+            buf = std.bytes.Bytes.new()
+            let _ = std.mem.trim_heap()
+        } else { buf.clear() }
+    }
+}

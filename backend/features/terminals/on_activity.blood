@@ -1,0 +1,56 @@
+/// What to do when a terminal has output, takes input, or a clock runs out.
+namespace terminals
+
+priv fn on_event(mut s: State, e: std.sys.PollEvent, out: std.sync.Sink<str>, spare: std.sync.Channel<str>, now: u64) needs {
+    pty.PtySys, std.os.Libc, std.sys.Poll
+} {
+    let i: u64 = 0
+    while i < s.live.len_linear() && s.live[i].token != e.token.raw { i += 1 }
+    if i == s.live.len_linear() { return }
+    if e.writable || e.hangup || e.error { write_input(mut s.live[i]) }
+    if (e.readable || e.hangup || e.error) && s.live[i].watch is .Read | .Both { read_output(mut s.live[i], mut s.buffers, out, spare, now) }
+    rewatch(mut s.poller, mut s.live[i])
+    stir(mut s, now)
+    // The program is normally gone a moment after its terminal reaches its end.
+    if s.live[i].eof { s.check_gap = MS; s.check_at = now }
+}
+
+/// Does everything whose time has come.
+priv fn on_time(mut s: State, out: std.sync.Sink<str>, spare: std.sync.Channel<str>, now: u64) needs {
+    pty.PtySys, std.os.Libc, std.sys.ProcSys, std.sys.Poll
+} {
+    let check = now >= s.check_at
+    if check {
+        s.check_at = now + s.check_gap
+        s.check_gap = std.num.min(s.check_gap * 2, CHECK_MAX_NS)
+    }
+    let i: u64 = 0
+    while i < s.live.len_linear() {
+        if !s.live[i].out.is_empty() && now >= s.live[i].due { flush(mut s.live[i], mut s.buffers, out, spare, now) }
+        if s.live[i].exit.is_none() && check {
+            s.live[i].exit = s.live[i].pty.try_wait()
+            s.live[i].exit_at = now
+        }
+        if s.live[i].exit.is_none() && s.live[i].closing && now >= s.live[i].kill_at {
+            s.live[i].pty.signal(.Kill) catch { std.sys.IoError { .. } => () }
+            s.live[i].kill_at = now + KILL_AFTER_NS
+            s.live[i].killed = true
+            s.check_gap = MS
+            s.check_at = now + MS
+        }
+        // After a long delay (the machine slept) there may be output that came in time and isn't read yet.
+        if over_at(s.live[i]) is .Some(at) && at > 0 && now >= at { read_output(mut s.live[i], mut s.buffers, out, spare, now) }
+        if over_at(s.live[i]) is .Some(at) && now >= at { finish(mut s, i, out, spare, now) } else { i += 1 }
+    }
+    for x in mut s.strays { if now >= x.kill_at { signal_group(x.pgid, std.sys.SIGKILL) } }
+    s.strays.retain { x => now < x.kill_at && (!check || signal_group(x.pgid, 0)) }
+}
+
+/// When the terminal can be called finished: its program has ended and its output has too, or it
+/// has been silent for a while because something else still holds it open.
+priv fn over_at(t: Live) -> Option<u64> {
+    if t.exit.is_none() { return .None }
+    if t.eof || t.closing { return .Some(0) }
+    if t.paused { return .None }
+    .Some(std.num.max(t.exit_at, t.data_at) + SILENCE_NS)
+}

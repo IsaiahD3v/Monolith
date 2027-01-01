@@ -1,0 +1,49 @@
+/// Which tool checks which language, and with which arguments. None of them runs the code.
+namespace code_checks
+
+priv struct Tool { name: str, argv: Vec<str>, wording: Wording }
+
+/// Reads a Python file without running it.
+priv const PYTHON: str = r#"import ast,sys,warnings
+warnings.simplefilter("ignore")
+try: ast.parse(sys.stdin.buffer.read())
+except SyntaxError as e: print(f"-:{e.lineno or 1}:{e.offset or 1}: error: {e.msg}")
+except ValueError as e: print(f"-:1:1: error: {e}")"#
+
+/// The first tool that is there. None of these runs the file or anything beside it: `perl -c`, which would, isn't used.
+priv fn checker(p: messages.TextInEditor, env: [(str, str)]) -> Option<Tool> needs { std.sys.Fs } {
+    let names: Vec<str> = match p.language {
+        "python" => ["ruff", "python3"], "javascript" => ["node"], "shell" => ["bash"], "zsh" => ["zsh"], "ruby" => ["ruby"],
+        "php" => ["php"], "go" => ["gofmt"], "rust" => ["rustfmt"], "c" | "cpp" | "objc" => ["clang"], "swift" => ["swiftc"],
+        _ => [],
+    }
+    for name in names {
+        let .Some(at) = programs.tool_at(name, p.language, env) else { continue }
+        let (rest, wording): (Vec<str>, Wording) = match name {
+            "ruff" => (["check", "--no-cache", "--select", "E9,F", "--output-format", "concise", "--stdin-filename", p.path.clone(), "-"], .Chars),
+            "python3" => (["-I", "-S", "-c", PYTHON], .Chars),
+            "node" => (if is_module(p) { ["--check", "--input-type=module", "-"] } else { ["--check", "-"] }, .Node),
+            "bash" | "zsh" => (["-n"], .Line),
+            "ruby" => (["-c", "-"], .Line),
+            "php" => (["-l"], .Php),
+            "gofmt" => (["-e", "-l"], .Bytes),
+            "rustfmt" => (["--edition", programs.rust_edition(p.path), "--check", "--color", "never"], .Rust),
+            "clang" => (["-fsyntax-only", "-fno-color-diagnostics", "-fno-caret-diagnostics", "-x", match p.language { "c" => "c", "cpp" => "c++", _ => "objective-c" }, "-I", text_helpers.parent(p.path), "-"], .Bytes),
+            _ => (["-frontend", "-parse", "-"], .Bytes),
+        }
+        let argv: Vec<str> = [at]
+        for r in rest { argv.push(r.clone()) }
+        return .Some(Tool { name: name.clone(), argv, wording })
+    }
+    .None
+}
+
+/// Node reads its input as an old script unless it is told.
+priv fn is_module(p: messages.TextInEditor) -> bool {
+    if p.path.ends_with(".mjs") { return true }
+    if p.path.ends_with(".cjs") { return false }
+    for line in p.text.split("\n") {
+        if line.starts_with("import ") || line.starts_with("import{") || line.starts_with("export ") || line.starts_with("export{") { return true }
+    }
+    false
+}

@@ -1,0 +1,9 @@
+/// Asks the language's own tool about a text.
+namespace code_checks
+
+priv fn check_file(p: messages.TextInEditor, env: [(str, str)]) -> Checked needs { std.sys.Fs, std.sys.Process } {
+    let .Some(tool) = checker(p, env) else { return Checked { problems: brackets(p.language, p.text), tool: .None } }
+    let .Some(said) = programs.run_tool(tool.argv, text_helpers.parent(p.path), p.text, env) else { return Checked { problems: [], tool: .None } }
+    let found = problems_in(tool.wording, "${said.stdout}\n${said.stderr}", p.path, p.text)
+    Checked { problems: found, tool: .Some(tool.name.clone()) }
+}

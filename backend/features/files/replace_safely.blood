@@ -1,0 +1,40 @@
+/// Puts new bytes in place of a file in one step: after a crash there is the old file or the new one, never half
+/// of it.
+namespace files
+
+/// Replaces the file in one step: a temporary file beside it, flushed, then renamed over it.
+/// Whatever fails before the rename, the file on disk is still the old one.
+priv fn replace(real: str, shown: str, bytes: [u8], expected: Option<str>) needs { std.sys.Fs, std.os.Libc, AttributeSys } fails { std.sys.IoError, messages.Fail } {
+    let dir = std.path.parent(real) ?? "/"
+    let mode: Option<u32> = if std.sys.Fs.exists(real)? { .Some(std.sys.Fs.stat(real)?.mode.to_u32() & 0o777) } else { .None }
+    let (pid, nonce) = std.sys.Fs.temp_seed("monolith")
+    let tmp = std.path.join(dir, "${folder_rules.TEMP_PREFIX}$pid-$nonce")
+    write_new(tmp, bytes, real, mode)?
+    errdefer { let _ = try std.sys.Fs.remove(tmp) }
+    // Someone, a coding agent for one, may have saved the file in the meantime.
+    if expected is .Some { unchanged(expected, scan_now(real, shown)?, shown)? }
+    std.sys.Fs.rename(tmp, real)?
+    // The new file is in place. A folder that can't be flushed doesn't make the save a failure.
+    let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))
+}
+
+/// Writes a file that wasn't there, flushes and closes it, or leaves nothing. It is closed before the
+/// rename, or watchers would report the save twice. `mode` is that of the file at `old`, whose attributes
+/// are kept too; without one, there is no old file and the new one gets the usual mode.
+priv fn write_new(path: str, bytes: [u8], old: str, mode: Option<u32>) needs { std.sys.Fs, std.os.Libc, AttributeSys } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, if mode is .Some { 0o600 } else { 0o666 })?
+    errdefer { let _ = try std.sys.Fs.remove(path) }
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, bytes)?
+    if mode is .Some(m) {
+        std.os.fchmod(fd.borrow().raw_fd(), m) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+        keep_attributes(old, fd)
+    }
+    std.sys.Fs.sync(fd, .Ordered)?
+}
+
+priv fn unchanged(expected: Option<str>, now: Option<Scan>, shown: str) fails { messages.Fail } {
+    let .Some(version) = expected else { return }
+    let .Some(seen) = now else { fail messages.Fail.conflict("$shown: the file was deleted or moved") }
+    if seen.version() != version { fail messages.Fail.conflict("$shown: the file changed on disk") }
+}

@@ -1,0 +1,72 @@
+/// No change is ever lost between two builds of the index.
+namespace program
+
+priv fn line(path: str, overflow: bool) -> str {
+    messages.event_line("fs.changed", "{\"changes\":[{\"path\":${messages.quote(path)},\"kind\":\"update\"}],\"overflow\":$overflow}")
+}
+
+test "changes are counted from the moment a build began" {
+    let c = Changes.new()
+    assert c.reset() == 0
+    assert c.all
+    c.note_line(line("/before", false))
+    assert c.begin(1, 5)
+    assert !c.begin(1, 6)
+    c.note_line(line("/during \"it\"", false))
+    c.end(1, true)
+    assert !c.begin(1, 7)
+    assert !c.all && c.paths.len() == 1 && c.paths.contains("/during \"it\"")
+    c.note_line(line("/after", false))
+    c.note_line(line("/after", false))
+    assert c.paths.len() == 2
+}
+
+test "an overflow during a build leaves the index old" {
+    let c = Changes.new()
+    let _ = c.reset()
+    assert c.begin(1, 5)
+    c.note_line(line("/x", true))
+    c.end(1, true)
+    assert c.all
+    assert !c.wants_build(6)
+    assert c.wants_build(REBUILD_NS + 6)
+}
+
+test "a failed build changes nothing, too many changes make the index old" {
+    let c = Changes.new()
+    let _ = c.reset()
+    assert c.begin(1, 5)
+    c.end(1, false)
+    assert c.all
+    assert c.begin(1, 5)
+    c.end(1, true)
+    for i in 0..MAX_CHANGED { c.note("/f$i") }
+    assert !c.all
+    c.note("/one more")
+    assert c.all && c.paths.len() == 0
+}
+
+test "news about a closed folder is dropped" {
+    let c = Changes.new()
+    let _ = c.reset()
+    assert c.begin(1, 5)
+    assert c.runs_as(1, 77)
+    assert c.reset() == 77
+    assert !c.runs_as(1, 78)
+    c.end(1, true)
+    assert c.all && !c.begin(1, 9) && c.begin(2, 9)
+}
+
+test "without a watcher the index always counts as old" {
+    let c = Changes.new()
+    let _ = c.reset()
+    assert c.begin(1, 5)
+    c.not_watched(1)
+    c.end(1, true)
+    assert c.all
+    let _ = c.reset()
+    c.not_watched(1) // late news about the folder before
+    assert c.begin(2, 5)
+    c.end(2, true)
+    assert !c.all
+}

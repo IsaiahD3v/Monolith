@@ -1,0 +1,24 @@
+/// Runs a tool with a text on its input and returns what it said. Stops it when it takes too long.
+namespace programs
+
+/// A tool that takes longer is stopped.
+priv const TOOL_LIMIT_NS: u64 = 10000000000
+
+/// Runs a tool with `text` on its stdin, at a lower priority than the app. `.None` when it can't be
+/// started or takes too long.
+pub fn run_tool(argv: [str], cwd: str, text: str, env: [(str, str)]) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/nice")
+    std.sys.arg(mut cmd, "-n")
+    std.sys.arg(mut cmd, "5")
+    for a in argv { std.sys.arg(mut cmd, a) }
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some(env.to_vec().map { e => "${e.0}=${e.1}" })
+    cmd.timeout_ns = TOOL_LIMIT_NS
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = true
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => return .None }
+    // A tool that has seen enough closes its input early; what it said still counts.
+    child.write_all(text) catch { std.sys.IoError { .. } => {} }
+    let said = child.close() catch { std.sys.IoError { .. } => return .None }
+    .Some(said)
+}

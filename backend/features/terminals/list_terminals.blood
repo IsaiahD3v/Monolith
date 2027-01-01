@@ -1,0 +1,16 @@
+/// Answers `term.list`.
+namespace terminals
+
+priv fn list_json(s: State) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"terms\":[")
+    for i in 0..s.infos.len() {
+        let t = s.infos[i]
+        if i > 0 { b.push_str(",") }
+        b.push_str("{\"term_id\":\"${t.id}\",\"title\":${messages.quote(t.title)},\"kind\":\"${t.kind}\",\"pid\":${t.pid},\"running\":${t.over.is_none()}")
+        if t.over is .Some(.Exited(code)) { b.push_str(",\"exit_code\":$code") }
+        b.push_str("}")
+    }
+    b.push_str("]}")
+    std.bytes.Bytes.into_str_lossy(move b)
+}

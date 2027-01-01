@@ -1,0 +1,410 @@
+/// The host with real programs. The time a wait may take is generous: other work may be running.
+namespace terminals
+
+priv const PATIENCE: u64 = 10_000 * MS
+
+/// What one `run` works with. Shared with the task it runs in.
+priv struct Wire { host: Host, lines: std.sync.Channel<str>, spare: std.sync.Channel<str> }
+
+@derive(std.Json) priv struct Told {
+    term_id: Option<str> = .None, pid: Option<u32> = .None,
+    seq: Option<u64> = .None, data: Option<str> = .None, code: Option<i32> = .None, signal: Option<i32> = .None,
+}
+
+@derive(std.Json) priv struct Wrong { code: str, message: str }
+
+@derive(std.Json) priv struct Line {
+    id: Option<u64> = .None, result: Option<Told> = .None, error: Option<Wrong> = .None,
+    event: Option<str> = .None, params: Option<Told> = .None,
+}
+
+/// All that was heard from one terminal.
+priv struct Seen {
+    id: str, bytes: std.bytes.Bytes, seq: u64 = 0, over: bool = false, over_at: u64 = 0,
+    code: Option<i32> = .None, signal: Option<i32> = .None,
+}
+
+priv struct Log { terms: Vec<Seen> = [], next: u64 = 1, answers: Vec<Line> = [] }
+
+priv fn seen(mut l: Log, id: str) -> u64 {
+    for i in 0..l.terms.len() { if l.terms[i].id == id { return i } }
+    l.terms.push(Seen { id: id.clone(), bytes: std.bytes.Bytes.new() })
+    l.terms.len() - 1
+}
+
+/// Takes in one line. False when none came before `by`.
+priv fn hear(w: Wire, mut l: Log, by: u64) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= by { return false }
+    let text = w.lines.recv_timeout(by - now) catch { _ => return false }
+    let line = std.json.decode<Line>(text) catch { _ => { assert false; return false } }
+    if line.id.is_some() { l.answers.push(move line); return true }
+    let .Some(p) = line.params else { assert false; return false }
+    let i = seen(mut l, p.term_id ?? "")
+    // Nothing follows `term.exit`, and no event is lost or out of order.
+    assert !l.terms[i].over
+    if p.data is .Some(data) {
+        assert p.seq == .Some(l.terms[i].seq + 1)
+        l.terms[i].seq += 1
+        let bytes = std.enc.base64_decode_vec(data, .Standard) catch { _ => [] }
+        assert bytes.len() > 0 && bytes.len() <= MAX_EVENT
+        l.terms[i].bytes.push_bytes(bytes)
+    } else {
+        assert line.event == .Some("term.exit")
+        l.terms[i].over = true
+        l.terms[i].over_at = std.sys.Clock.now()
+        l.terms[i].code = p.code
+        l.terms[i].signal = p.signal
+    }
+    true
+}
+
+/// Sends a request and waits for its answer.
+priv fn call(w: Wire, mut l: Log, method: str, params: str) -> Line needs { std.sys.Clock } {
+    let id = l.next
+    l.next += 1
+    w.host.send(request(id, method, params) catch {
+        messages.Fail { code, message } => return Line { error: .Some(Wrong { code, message }) }
+    })
+    let by = std.sys.Clock.now() + PATIENCE
+    loop {
+        for i in 0..l.answers.len() {
+            if l.answers[i].id == .Some(id) { return l.answers.try_remove(i) ?? Line {} }
+        }
+        if !hear(w, mut l, by) { assert false; return Line {} }
+    }
+}
+
+priv fn code_of(line: Line) -> str { if line.error is .Some(e) { e.code.clone() } else { "ok" } }
+
+/// Opens a terminal with a shell script in it. Answers its id and process.
+priv fn script(w: Wire, mut l: Log, text: str) -> (str, i32) needs { std.sys.Clock } {
+    let line = call(w, mut l, "term.open", "{\"cols\":80,\"rows\":24,\"cwd\":\"/\",\"command\":[\"/bin/sh\",\"-c\",${messages.quote(text)}]}")
+    let .Some(r) = line.result else { assert false; return ("", 0) }
+    ((r.term_id ?? "").clone(), (r.pid ?? 0).to_i32())
+}
+
+priv fn type_in(w: Wire, mut l: Log, id: str, text: str) needs { std.sys.Clock } {
+    let bytes: [u8] = text
+    assert code_of(call(w, mut l, "term.input", "{\"term_id\":\"$id\",\"data\":\"${std.enc.base64_str(bytes, .Standard)}\"}")) == "ok"
+}
+
+priv fn ack(w: Wire, mut l: Log, id: str, bytes: u64) needs { std.sys.Clock } {
+    assert code_of(call(w, mut l, "term.ack", "{\"term_id\":\"$id\",\"bytes\":$bytes}")) == "ok"
+}
+
+priv fn close(w: Wire, mut l: Log, id: str) needs { std.sys.Clock } {
+    assert code_of(call(w, mut l, "term.close", "{\"term_id\":\"$id\"}")) == "ok"
+}
+
+/// Waits for `term.exit`. Answers its place in the log.
+priv fn ended(w: Wire, mut l: Log, id: str) -> u64 needs { std.sys.Clock } {
+    let i = seen(mut l, id)
+    let by = std.sys.Clock.now() + PATIENCE
+    while !l.terms[i].over && hear(w, mut l, by) {}
+    assert l.terms[i].over
+    i
+}
+
+priv fn text_of(l: Log, i: u64) -> str { std.text.from_utf8_lossy(l.terms[i].bytes.view_of()) }
+
+/// Waits until a terminal has shown `text`.
+priv fn shown(w: Wire, mut l: Log, id: str, text: str) needs { std.sys.Clock } {
+    let i = seen(mut l, id)
+    let by = std.sys.Clock.now() + PATIENCE
+    while !text_of(l, i).contains(text) { if !hear(w, mut l, by) { assert false; return } }
+}
+
+/// Whether a process exists, also one that has ended and was not waited for.
+priv fn exists(pid: i32) -> bool needs { std.sys.ProcSys } { std.sys.ProcSys.kill(pid, 0) == 0 }
+
+/// Waits until a process is gone.
+priv fn gone(pid: i32) needs { std.sys.ProcSys, std.sys.Clock } {
+    let by = std.sys.Clock.now() + PATIENCE
+    while exists(pid) && std.sys.Clock.now() < by { std.sys.Clock.sleep(std.time.millis(5)) }
+    assert !exists(pid)
+}
+
+priv fn open_files() -> u64 needs { std.sys.Fs } { (std.sys.Fs.list("/dev/fd") catch { _ => [] }).len() }
+
+/// Runs `body` with a host, then checks that the host ends soon and leaves nothing open.
+@inline priv fn hosting(body: |Wire| -> () from { body }) needs {
+    pty.PtySys, std.os.Libc, std.sys.ProcSys, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks
+} fails { std.sys.IoError } {
+    let before = open_files()
+    let w = Wire { host: Host.new()?, lines: std.sync.Channel.new(0), spare: std.sync.Channel.new(8) }
+    scope {
+        let task = fork {
+            let out = w.lines.sink()
+            defer std.sync.Sink.release(move out)
+            run(w.host, out, w.spare)?
+        }
+        w.host.send(.Env { env: [("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"), ("HOME", "/"), ("LANG", "C.UTF-8")] })
+        body(w)
+        let at = std.sys.Clock.now()
+        w.host.send(.Shutdown)
+        let r = std.tasks.Task.join(move task)
+        assert r.is_ok()
+        assert std.sys.Clock.now() - at < 1_500 * MS
+    }
+    let Wire { host, lines, spare } = move w
+    Host.release(move host)
+    std.sync.Channel.release(move lines)
+    std.sync.Channel.release(move spare)
+    assert open_files() == before
+}
+
+test "a program's output and exit code arrive, then it is gone" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.sys.ProcSys, std.tasks.PoolTasks } {
+        hosting() { w =>
+            let l = Log {}
+            let (id, pid) = script(w, mut l, "echo hello; exit 3")
+            let i = ended(w, mut l, id)
+            assert text_of(l, i) == "hello\r\n"
+            assert l.terms[i].code == .Some(3)
+            assert l.terms[i].signal.is_none()
+            assert !exists(pid)
+            close(w, mut l, id)
+            assert code_of(call(w, mut l, "term.close", "{\"term_id\":\"$id\"}")) == "no_term"
+        }?
+    }
+}
+
+test "a killed program reports its signal" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.sys.ProcSys, std.tasks.PoolTasks } {
+        hosting() { w =>
+            let l = Log {}
+            let (id, pid) = script(w, mut l, "exec sleep 60")
+            assert code_of(call(w, mut l, "term.signal", "{\"term_id\":\"$id\",\"signal\":\"kill\"}")) == "ok"
+            let i = ended(w, mut l, id)
+            assert l.terms[i].signal == .Some(9)
+            assert l.terms[i].code.is_none()
+            assert !exists(pid)
+        }?
+    }
+}
+
+test "a shell reads input, knows its size and hears about a new one" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.sys.ProcSys, std.tasks.PoolTasks } {
+        hosting() { w =>
+            let l = Log {}
+            let (id, _) = script(w, mut l, "exec /bin/sh")
+            type_in(w, mut l, id, "stty size; echo $$TERM-$$COLORTERM-$$TERM_PROGRAM\n")
+            shown(w, mut l, id, "24 80\r\n")
+            shown(w, mut l, id, "xterm-256color-truecolor-Monolith\r\n")
+            assert code_of(call(w, mut l, "term.resize", "{\"term_id\":\"$id\",\"cols\":132,\"rows\":50}")) == "ok"
+            type_in(w, mut l, id, "stty size\n")
+            shown(w, mut l, id, "50 132\r\n")
+            type_in(w, mut l, id, "exit 7\n")
+            assert l.terms[ended(w, mut l, id)].code == .Some(7)
+        }?
+    }
+}
+
+test "cat gives back every byte, also characters cut between two inputs" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.sys.ProcSys, std.tasks.PoolTasks } {
+        hosting() { w =>
+            let l = Log {}
+            let (id, _) = script(w, mut l, "stty raw -echo; echo ready; exec cat")
+            shown(w, mut l, id, "ready")
+            let i = seen(mut l, id)
+            l.terms[i].bytes.clear()
+            let want = std.bytes.Bytes.new()
+            for n in 0..20_000 { want.push_str("a\u{e9}\u{20ac}\u{1f600}${n % 10}") }
+            // 1,001 does not divide the 11 bytes of a round, so the cuts fall everywhere.
+            let at: u64 = 0
+            while at < want.len() {
+                let end = std.num.min(at + 1001, want.len())
+                let _ = call(w, mut l, "term.input", "{\"term_id\":\"$id\",\"data\":\"${std.enc.base64_str(want.view_range(at, end), .Standard)}\"}")
+                at = end
+            }
+            let by = std.sys.Clock.now() + PATIENCE
+            while l.terms[i].bytes.len() < want.len() && hear(w, mut l, by) {}
+            assert l.terms[i].bytes.view_of() == want.view_of()
+            assert code_of(call(w, mut l, "term.input", "{\"term_id\":\"$id\",\"data\":\"?\"}")) == "bad_request"
+            close(w, mut l, id)
+        }?
+    }
+}
+
+test "yes stops when nobody acknowledges, and goes on when somebody does" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.sys.ProcSys, std.tasks.PoolTasks } {
+        hosting() { w =>
+            let l = Log {}
+            let (id, pid) = script(w, mut l, "exec yes")
+            let i = seen(mut l, id)
+            while hear(w, mut l, std.sys.Clock.now() + 500 * MS) {}
+            let held = l.terms[i].bytes.len()
+            assert held > PAUSE_ABOVE - MAX_EVENT && held <= PAUSE_ABOVE + READ_BUFFER
+            // Still above the lower mark: nothing comes.
+            ack(w, mut l, id, held - RESUME_BELOW)
+            while hear(w, mut l, std.sys.Clock.now() + 200 * MS) {}
+            assert l.terms[i].bytes.len() == held
+            ack(w, mut l, id, 1)
+            while l.terms[i].bytes.len() < 2 * held && hear(w, mut l, std.sys.Clock.now() + 500 * MS) {
+                if l.terms[i].bytes.len() > held { ack(w, mut l, id, MAX_EVENT) }
+            }
+            assert l.terms[i].bytes.len() >= 2 * held
+            close(w, mut l, id)
+            gone(pid)
+        }?
+    }
+}
+
+test "twenty terminals at once" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.sys.ProcSys, std.tasks.PoolTasks } {
+        hosting() { w =>
+            let l = Log {}
+            let files_before = open_files()
+            let all: Vec<(str, i32)> = []
+            for _ in 0..20 { all.push(script(w, mut l, "read x; echo got $$x; read y")) }
+            for n in 0..20 { type_in(w, mut l, all[n].0, "number-$n\n") }
+            for n in 0..20 { shown(w, mut l, all[n].0, "got number-$n\r\n") }
+            for t in all { close(w, mut l, t.0) }
+            for t in all { gone(t.1); let _ = ended(w, mut l, t.0) }
+            // At most: the task pool may still hold a file while it starts.
+            assert open_files() <= files_before
+        }?
+    }
+}
+
+test "the exit arrives at once when a background job keeps the terminal" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.sys.ProcSys, std.tasks.PoolTasks } {
+        hosting() { w =>
+            let l = Log {}
+            let from = std.sys.Clock.now()
+            let (id, _) = script(w, mut l, "sleep 30 & exit 0")
+            let i = ended(w, mut l, id)
+            assert l.terms[i].code == .Some(0)
+            assert l.terms[i].over_at - from < 2_000 * MS
+            // And when the job is deaf to the hang-up, so that the terminal never reaches its end.
+            from = std.sys.Clock.now()
+            let (deaf, _) = script(w, mut l, "trap '' HUP; sleep 3 & echo bye; exit 4")
+            i = ended(w, mut l, deaf)
+            assert text_of(l, i).contains("bye")
+            assert l.terms[i].code == .Some(4)
+            assert l.terms[i].over_at - from < 2_000 * MS
+        }?
+    }
+}
+
+test "the exit of a quiet program is noticed when nothing else happens" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.sys.ProcSys, std.tasks.PoolTasks } {
+        hosting() { w =>
+            let l = Log {}
+            // Longer than it takes the checks to reach their longest gap. The second job is deaf to the
+            // hang-up, so its terminal never reaches its end. One at a time: each would wake the other.
+            for text in ["sleep 30 & sleep 4; exit 6", "trap '' HUP; sleep 30 & sleep 4; exit 6"] {
+                let from = std.sys.Clock.now()
+                let (id, pid) = script(w, mut l, text)
+                let i = ended(w, mut l, id)
+                assert l.terms[i].code == .Some(6)
+                let took = l.terms[i].over_at - from
+                assert took >= 4_000 * MS && took < 6_500 * MS
+                assert !exists(pid)
+            }
+        }?
+    }
+}
+
+test "closing kills a program that ignores the hang-up, and holds up nobody" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.sys.ProcSys, std.tasks.PoolTasks } {
+        hosting() { w =>
+            let l = Log {}
+            let (cat, _) = script(w, mut l, "exec cat")
+            let (id, pid) = script(w, mut l, "trap '' HUP TERM; echo ready; while :; do sleep 1; done")
+            shown(w, mut l, id, "ready")
+            let from = std.sys.Clock.now()
+            close(w, mut l, id)
+            type_in(w, mut l, cat, "still here\n")
+            shown(w, mut l, cat, "still here")
+            assert std.sys.Clock.now() - from < 1_000 * MS
+            assert exists(pid)
+            let i = ended(w, mut l, id)
+            assert l.terms[i].signal == .Some(9)
+            let took = l.terms[i].over_at - from
+            assert took >= 1_900 * MS && took < 4_000 * MS
+            gone(pid)
+        }?
+    }
+}
+
+test "what can't be opened says why" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.sys.ProcSys, std.tasks.PoolTasks } {
+        hosting() { w =>
+            let l = Log {}
+            let size = "\"cols\":80,\"rows\":24"
+            assert code_of(call(w, mut l, "term.open", "{$size,\"command\":[\"no-such-program\"]}")) == "not_found"
+            assert code_of(call(w, mut l, "term.open", "{$size,\"command\":[\"/etc/passwd\"]}")) == "permission"
+            assert code_of(call(w, mut l, "term.open", "{$size,\"cwd\":\"/no/such/folder\"}")) == "not_found"
+            assert code_of(call(w, mut l, "term.open", "{\"cols\":80}")) == "bad_request"
+            assert code_of(call(w, mut l, "term.input", "{\"term_id\":\"t99\",\"data\":\"\"}")) == "no_term"
+            assert code_of(call(w, mut l, "term.signal", "{\"term_id\":\"t1\",\"signal\":\"hup\"}")) == "bad_request"
+            assert code_of(call(w, mut l, "term.none", "{}")) == "unknown_method"
+        }?
+    }
+}
+
+/// One key press on this thread alone, from the request line to the bytes for stdout. `r` and
+/// `stdout` are used again, as the reader and the writer of `program` do.
+priv fn key(mut s: State, w: Wire, out: std.sync.Sink<str>, line: [u8], mut r: messages.Request, mut stdout: std.bytes.Bytes) needs {
+    pty.PtySys, std.os.Libc, std.sys.ProcSys, std.sys.Poll, std.sys.Clock, std.sys.Fs
+} fails { std.sys.IoError, messages.BadLine, messages.Fail } {
+    stdout.clear()
+    messages.parse(line, mut r)?
+    w.host.send(request(r.id, r.method, r.params)?)
+    let lines: u64 = 0
+    // The answer and the echo.
+    while lines < 2 {
+        let _ = turn(mut s, w.host, out, w.spare)?
+        while w.lines.try_recv() is .Ok(got) {
+            stdout.push_str(got)
+            stdout.push_byte('\n')
+            got.clear()
+            let _ = w.spare.try_send(move got)
+            lines += 1
+        }
+    }
+}
+
+/// How many heap allocations 200 key presses take after 50 to warm up.
+priv fn keys(mut s: State, w: Wire, out: std.sync.Sink<str>) -> u64 needs {
+    pty.PtySys, std.os.Libc, std.sys.ProcSys, std.sys.Poll, std.sys.Clock, std.sys.Fs
+} fails { std.sys.IoError, messages.BadLine, messages.Fail } {
+    w.host.send(.Env { env: [("PATH", "/usr/bin:/bin")] })
+    w.host.send(.Open { id: 1, what: Open { cols: 80, rows: 24, cwd: "/", command: ["/bin/sh", "-c", "stty raw -echo; echo ready; exec cat"] } })
+    let ready = false
+    while !ready {
+        let _ = turn(mut s, w.host, out, w.spare)?
+        while w.lines.try_recv() is .Ok(got) { if got.contains("term.data") { ready = true } }
+    }
+    let r = messages.Request.new()
+    let stdout = std.bytes.Bytes.new()
+    let line: [u8] = b"{\"id\":123456,\"method\":\"term.input\",\"params\":{\"term_id\":\"t1\",\"data\":\"eA==\"}}"
+    for _ in 0..50 { key(mut s, w, out, line, mut r, mut stdout)? }
+    let before = std.perf.heap_allocs()
+    for _ in 0..200 { key(mut s, w, out, line, mut r, mut stdout)? }
+    let used = std.perf.heap_allocs() - before
+    let last = std.text.from_utf8_lossy(stdout.view_of())
+    assert last.contains("{\"id\":123456,\"result\":{}}\n") && last.contains("\"data\":\"eA==\"}}\n")
+    used
+}
+
+test "a key press and its echo allocate nothing once warmed up" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.sys.ProcSys } {
+        let w = Wire { host: Host.new()?, lines: std.sync.Channel.new(0), spare: std.sync.Channel.new(8) }
+        let out = w.lines.sink()
+        let used: u64 = 999
+        if w.host.poller.try_recv() is .Ok(poller) {
+            let s = new_state(move poller, w.spare)
+            used = keys(mut s, w, out) catch { _ => 998 }
+            free_state(move s)
+        }
+        std.sync.Sink.release(move out)
+        let Wire { host, lines, spare } = move w
+        Host.release(move host)
+        std.sync.Channel.release(move lines)
+        std.sync.Channel.release(move spare)
+        assert used == 0
+    }
+}

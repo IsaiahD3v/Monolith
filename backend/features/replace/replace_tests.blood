@@ -1,0 +1,17 @@
+/// Replacing takes the text as it is and leaves the rest.
+namespace replace
+
+priv fn replaced(query: str, with: str, exact: bool, b: [u8]) -> (u64, str) {
+    let r = replacer(ReplaceParams { query: query.clone(), replacement: with.clone(), case_sensitive: .Some(exact), dry_run: .None }) catch { messages.Fail { message, .. } => return (999, message) }
+    let out = std.bytes.Bytes.new()
+    let n = r.run(b, mut out)
+    (n, std.text.from_utf8_lossy(out.view_of()))
+}
+
+test "replacing takes the text as it is and leaves the rest" {
+    assert replaced("a.b", "$$1", true, b"a.b aXb a.b\r\n") == (2, "$$1 aXb $$1\r\n")
+    assert replaced("one", "", false, b"One tone") == (2, " t")
+    assert replaced("aa", "a", true, b"aaaaa") == (2, "aaa")
+    assert replaced("x", "y", true, b"x\xff") == (0, "")
+    assert replaced("", "y", true, b"x").0 == 999
+}

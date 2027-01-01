@@ -1,0 +1,13 @@
+/// The Run button: how the current file is run, and how to install what it needs. Nothing here runs anything; the
+/// terminals do.
+Package {
+    name: "run_code"
+    caps: [.Fs, .Process]
+    test_caps: [.Clock, .Env, .Scheduler]
+    deps: [
+        Dep { name: "messages", caps: [] }
+        Dep { name: "text_helpers", caps: [] }
+        Dep { name: "languages", caps: [] }
+        Dep { name: "programs", caps: [.Fs, .Process] }
+    ]
+}

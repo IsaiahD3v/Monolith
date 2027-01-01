@@ -1,0 +1,44 @@
+/// Step 3: takes jobs from a queue, one by one, and sends their answers.
+namespace program
+
+/// Takes jobs from one lane until it is closed and empty.
+priv fn work(c: Core, lane: std.sync.Channel<Job>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, files.AttributeSys } {
+    loop {
+        let job = lane.recv() catch { _ => return }
+        // A big file must not stay in memory once it is on its way.
+        if do_job(c, move job) > 1048576 { let _ = std.mem.trim_heap() }
+    }
+}
+
+/// Answers `job` and returns how many bytes went in and out.
+priv fn do_job(c: Core, move job: Job) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, files.AttributeSys } {
+    let size = job.params.len()
+    match try handle(c, job) {
+        .Ok(.Some(json)) => { size += json.len(); c.send(messages.ok_line(job.id, json)) }
+        .Ok(.None) => {}
+        .Err(f) => c.send(messages.err_line(.Some(job.id), f))
+    }
+    size
+}
+
+priv fn work_search(c: Core) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, files.AttributeSys, std.tasks.Tasks } {
+    loop {
+        let next = c.search.recv() catch { _ => return }
+        let Search { job, stop } = move next
+        let answer = stop.with { s => try { handle_search(c, job, s)? } }
+        c.send(match answer {
+            .Ok(json) => messages.ok_line(job.id, json)
+            .Err(f) => messages.err_line(.Some(job.id), f)
+        })
+        stop.release()
+    }
+}
+
+/// Reads the user's shell environment once, gives it to the terminals, then works on the `shell` lane.
+priv fn work_with_env(c: Core, own: Vec<(str, str)>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, files.AttributeSys } {
+    let env = shell_environment.user_env(own)
+    c.host.send(.Env { env: env.clone() })
+    c.env.with { mut e => e = move env }
+    c.env_ready.count_down()
+    work(c, c.shell)
+}

@@ -1,0 +1,11 @@
+/// Which edition of Rust a project uses, for rustfmt.
+namespace programs
+
+pub fn rust_edition(path: str) -> str needs { std.sys.Fs } {
+    let .Some(folder) = find_up(path, "Cargo.toml") else { return "2021" }
+    for line in small_file("$folder/Cargo.toml").split("\n") {
+        if !line.starts_with("edition") { continue }
+        for year in ["2015", "2018", "2021", "2024"] { if line.contains(year) { return year.clone() } }
+    }
+    "2021"
+}

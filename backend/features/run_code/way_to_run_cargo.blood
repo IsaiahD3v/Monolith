@@ -1,0 +1,22 @@
+/// How a file in a Cargo project is run.
+namespace run_code
+
+/// `cargo run` for a program inside a Cargo project: `src/main.rs`, `src/bin/x.rs`, `examples/x.rs`.
+priv fn cargo_run(path: str, env: [(str, str)], get: str) -> Option<Way> needs { std.sys.Fs } {
+    let .Some(root) = programs.find_up(path, "Cargo.toml") else { return .None }
+    let rel = path[root.len() + 1..path.len()].clone()
+    if !rel.starts_with("src/") && !rel.starts_with("examples/") { return .None }
+    let .Some(cargo) = (if programs.which("cargo", env) is .Some(at) { Option.Some(at) } else { programs.kept("cargo", env, get) }) else { return .None }
+    let words: Vec<str> = [cargo, "run"]
+    let name = text_helpers.base_name(path)
+    let shown = "cargo run"
+    for (folder, flag) in [("src/bin", "--bin"), ("examples", "--example")] {
+        if text_helpers.parent(rel) == folder && name.ends_with(".rs") {
+            let target = name[0..name.len() - 3].clone()
+            shown = "cargo run $flag ${shell_word(target)}"
+            words.push(flag.clone())
+            words.push(target)
+        }
+    }
+    .Some(Way.Direct { label: "cargo", words, cwd: root, shown })
+}

@@ -1,0 +1,40 @@
+/// Why a request failed: a code the app knows and a sentence for the user. The codes are those of
+/// docs/CONTRACT.md.
+namespace messages
+
+/// A request that could not be done. `code` is one of the codes in docs/CONTRACT.md, section 3.
+@derive(Eq, Show) pub struct Fail { pub code: str, pub message: str }
+
+/// Prefer the named constructors below. They keep the codes to the ones in the contract.
+pub fn Fail.new(code: str, message: str) -> Fail { Fail { code: code.clone(), message: message.clone() } }
+
+pub fn Fail.bad_request(message: str) -> Fail { Fail.new("bad_request", message) }
+pub fn Fail.unknown_method(method: str) -> Fail { Fail.new("unknown_method", "unknown method: $method") }
+pub fn Fail.not_found(message: str) -> Fail { Fail.new("not_found", message) }
+pub fn Fail.exists(message: str) -> Fail { Fail.new("exists", message) }
+pub fn Fail.permission(message: str) -> Fail { Fail.new("permission", message) }
+pub fn Fail.is_dir(message: str) -> Fail { Fail.new("is_dir", message) }
+pub fn Fail.not_dir(message: str) -> Fail { Fail.new("not_dir", message) }
+pub fn Fail.not_empty(message: str) -> Fail { Fail.new("not_empty", message) }
+pub fn Fail.conflict(message: str) -> Fail { Fail.new("conflict", message) }
+pub fn Fail.too_large(message: str) -> Fail { Fail.new("too_large", message) }
+pub fn Fail.binary(message: str) -> Fail { Fail.new("binary", message) }
+pub fn Fail.encoding(message: str) -> Fail { Fail.new("encoding", message) }
+pub fn Fail.no_runner(message: str) -> Fail { Fail.new("no_runner", message) }
+pub fn Fail.no_term(message: str) -> Fail { Fail.new("no_term", message) }
+pub fn Fail.io(message: str) -> Fail { Fail.new("io", message) }
+pub fn Fail.outside_root(message: str) -> Fail { Fail.new("outside_root", message) }
+
+/// The usual code for a failed file or process call.
+pub fn Fail.from_io(e: std.sys.IoError) -> Fail {
+    let m = "${e.path}: ${e.kind.message()}"
+    match e.kind {
+        .NotFound => Fail.not_found(m)
+        .Denied | .NotPermitted => Fail.permission(m)
+        .Exists => Fail.exists(m)
+        .IsDir => Fail.is_dir(m)
+        .NotDir => Fail.not_dir(m)
+        .NotEmpty => Fail.not_empty(m)
+        _ => Fail.io(m)
+    }
+}

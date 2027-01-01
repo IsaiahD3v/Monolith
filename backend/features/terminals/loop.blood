@@ -1,0 +1,57 @@
+/// The loop itself: sleeps until a program, a command or a clock wants something. START HERE to follow the order.
+///
+/// Every terminal of the app: shells, agents and runs.
+///
+/// One task (`run`) owns every PTY. It sleeps in one `std.sys.Poll` wait (kqueue on macOS, epoll
+/// on Linux) until a PTY is ready, a command arrives or a deadline passes. Nothing in the loop may
+/// block, so `Pty.close` is only called once the program is known to be gone.
+namespace terminals
+
+/// The loop. Returns after `Shutdown`, when every terminal is gone. Finished lines go to `out`.
+/// Lines that come back through `spare` (empty, but with their room) are used again: a key press and
+/// its echo then allocate nothing.
+pub fn run(host: Host, out: std.sync.Sink<str>, spare: std.sync.Channel<str>) needs {
+    pty.PtySys, std.os.Libc, std.sys.ProcSys, std.sys.Poll, std.sys.Clock, std.sys.Fs
+} fails { std.sys.IoError } {
+    let .Ok(poller) = host.poller.try_recv() else { return }
+    let s = new_state(move poller, spare)
+    let broken: Option<std.sys.IoError> = .None
+    let more = true
+    while more { more = turn(mut s, host, out, spare) catch { e => { broken = .Some(e); false } } }
+    free_state(move s)
+    if broken is .Some(e) { fail e.clone() }
+}
+
+/// Does what there is to do, then sleeps until there is more. False when the host is done.
+priv fn turn(mut s: State, host: Host, out: std.sync.Sink<str>, spare: std.sync.Channel<str>) -> bool needs {
+    pty.PtySys, std.os.Libc, std.sys.ProcSys, std.sys.Poll, std.sys.Clock, std.sys.Fs
+} fails { std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    while host.cmds.try_recv() is .Ok(cmd) { obey(mut s, move cmd, out, spare, now) }
+    on_time(mut s, out, spare, now)
+    if s.stopping && (now >= s.stop_by || (s.live.is_empty_linear() && s.strays.is_empty())) { return false }
+    let wait = next_wait(s, now)
+    let events = std.mem.take(mut s.events)
+    defer s.events = move events
+    let _ = std.sys.Poll.wait(mut s.poller, mut events, wait)?
+    let woke = std.sys.Clock.now()
+    for e in events {
+        if e.token.raw != std.sys.WAKE_TOKEN.raw { on_event(mut s, e, out, spare, woke) }
+    }
+    true
+}
+
+/// How long the loop may sleep. `None`: until something happens.
+priv fn next_wait(s: State, now: u64) -> Option<u64> {
+    let at = std.u64.MAX
+    for t in s.live.view_linear() {
+        if !t.out.is_empty() { at = std.num.min(at, t.due) }
+        // A program that ends while a background job holds its terminal gives no other sign.
+        if t.exit.is_none() { at = std.num.min(at, s.check_at) }
+        if t.closing { at = std.num.min(at, t.kill_at) }
+        if over_at(t) is .Some(o) { at = std.num.min(at, o) }
+    }
+    for x in s.strays { at = std.num.min(at, std.num.min(x.kill_at, s.check_at)) }
+    if s.stopping { at = std.num.min(at, s.stop_by) }
+    if at == std.u64.MAX { .None } else { .Some(if at > now { at - now } else { 0 }) }
+}

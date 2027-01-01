@@ -1,0 +1,20 @@
+/// The `fs.changed` event.
+namespace folder_watch
+
+/// More changes than this are sent as an overflow: listing again what is shown is cheaper by then.
+priv const MAX_CHANGES: u64 = 5000
+
+@derive(std.Json) priv struct Change { path: str, kind: str }
+@derive(std.Json) pub struct Changed { pub changes: Vec<Change>, pub overflow: bool }
+
+priv fn changed_json(batch: Vec<watch.Event>, lost: bool) -> str {
+    let changes: Vec<Change> = []
+    let overflow = lost || batch.len() > MAX_CHANGES
+    if !overflow {
+        for e in batch {
+            let kind = match e.kind { .Create => "create", .Update => "update", .Delete => "delete" }
+            changes.push(Change { path: e.path.clone(), kind })
+        }
+    }
+    std.json.encode(Changed { changes, overflow })
+}

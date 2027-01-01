@@ -1,0 +1,8 @@
+/// The environment the user has in a terminal: PATH and everything else their shell sets.
+Package {
+    name: "shell_environment"
+    caps: [.Clock, .Env, .Fs, .Process]
+    // No C of our own: only the tests provide `std.os.Libc`.
+    ffi: Ffi {}
+    test_caps: [.Scheduler]
+}

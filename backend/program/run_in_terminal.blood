@@ -1,0 +1,17 @@
+/// Runs a file or installs what it needs: the run feature says how, the terminals do it.
+namespace program
+
+@derive(std.Json) priv struct RunParams { path: str, cols: u64, rows: u64, term_id: Option<str> }
+
+priv fn start_run(c: Core, job: Job) needs { std.sys.Fs } fails { messages.Fail } {
+    let p = messages.decode<RunParams>(job.params)?
+    let env: Vec<(str, str)> = c.env.with { mut e => e.clone() }
+    let plan = if job.method == "lang.install" { run_code.plan_install(p.path, env)? } else { run_code.plan_run(p.path, env)? }
+    c.host.send(.Open {
+        id: job.id
+        what: terminals.Open {
+            cols: p.cols, rows: p.rows, cwd: plan.cwd, command: plan.argv, title: plan.title
+            kind: "run", run: .Some(plan.command), replaces: p.term_id
+        }
+    })
+}

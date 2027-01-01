@@ -1,0 +1,23 @@
+/// Folders that tools fill with files, such as node_modules.
+namespace folder_watch
+
+/// Folders that tools fill with files. One that the root's `.gitignore` ignores isn't watched.
+/// The others are, because search and its index count on hearing about every change.
+priv const HEAVY: [str; 16] = [
+    "node_modules", "__pycache__", ".venv", "venv", ".gradle", ".build", "DerivedData",
+    "target", "build", "dist", "out", "vendor", "Pods", ".next", ".cache", "coverage",
+]
+
+/// What not to watch, as `.gitignore` lines.
+priv fn left_out(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = [".git/", "${folder_rules.TEMP_PREFIX}*"]
+    let rules = folder_rules.rules_for(root, "")
+    for n in HEAVY {
+        if rules.git.ignored("x/$n", .Dir) {
+            names.push("$n/")
+        } else if rules.git.ignored(n, .Dir) {
+            names.push("/$n/")
+        }
+    }
+    names
+}

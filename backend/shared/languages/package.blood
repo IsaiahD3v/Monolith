@@ -1,0 +1,8 @@
+/// What Monolith knows about programming languages. Pure code.
+Package {
+    name: "languages"
+    caps: []
+    deps: [
+        Dep { name: "text_helpers", caps: [] }
+    ]
+}

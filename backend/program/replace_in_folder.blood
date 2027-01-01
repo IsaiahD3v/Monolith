@@ -1,0 +1,27 @@
+/// Replaces a text in the whole folder: the replace feature finds and edits, the files feature writes.
+namespace program
+
+@derive(std.Json) priv struct NotReplaced { path: str, message: str }
+@derive(std.Json) priv struct Replaced { files: u64, matches: u64, failed: Vec<NotReplaced> }
+
+/// `search.replace`. With `dry_run` it only counts. One file that can't be written doesn't stop the others.
+priv fn replace_call(c: Core, job: Job, stop: std.sync.WaitFlag) -> str needs { std.sys.Fs, std.sys.Clock, std.os.Libc, files.AttributeSys, std.tasks.Tasks } fails { messages.Fail } {
+    let p = messages.decode<replace.ReplaceParams>(job.params)?
+    let r = replace.replacer(p)?
+    c.env_ready.wait()
+    c.refresh_index()
+    let root = c.root()
+    let out = Replaced { files: 0, matches: 0, failed: [] }
+    for path in replace.files_with(p, root, c.env.with { mut e => e.clone() }, c.changed(), stop)? {
+        let n: u64 = 0
+        let _ = files.change(path, root, c.files, { b => {
+            let made = std.bytes.Bytes.with_capacity(b.len() + 64)
+            n = r.run(b, mut made)
+            if n == 0 || (p.dry_run ?? false) { .None } else { .Some(move made) }
+        } }) catch {
+            messages.Fail { message, .. } => { out.failed.push(NotReplaced { path: path.clone(), message }); continue }
+        }
+        if n > 0 { out.files += 1; out.matches += n }
+    }
+    std.json.encode(out)
+}

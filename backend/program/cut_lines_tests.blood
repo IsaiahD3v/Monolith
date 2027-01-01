@@ -1,0 +1,53 @@
+/// Lines come out whole, whatever the reads were.
+namespace program
+
+/// Feeds `input` in pieces of `step` bytes and lists the lines found.
+fn cut_all(input: str, step: u64, max: u64) -> str {
+    let l = Lines.new(max)
+    let b: [u8] = input
+    let found: Vec<str> = []
+    let at: u64 = 0
+    while at < b.len {
+        let to = std.num.min(at + step, b.len)
+        l.buf.push_bytes(b[at..to])
+        at = to
+        loop {
+            match l.next() {
+                .Line { from, to: end } => found.push(std.text.from_utf8_slice(l.buf.view_range(from, end)) ?? "?")
+                .TooLong => found.push("LONG")
+                .More => break
+            }
+        }
+    }
+    if l.last() is .Some(.Line { from, to: end }) { found.push("last=${std.text.from_utf8_slice(l.buf.view_range(from, end)) ?? "?"}") }
+    std.text.join(found, "|")
+}
+
+test "lines come out whole, whatever the reads were" {
+    for step in 1..12 {
+        assert cut_all("ab\n\ncde\nf", step, 5) == "ab||cde|last=f"
+        assert cut_all("12345\n123456\nok\n", step, 5) == "12345|LONG|ok"
+        assert cut_all("1234567890123\nok\n123456", step, 5) == "LONG|ok|LONG"
+        assert cut_all("", step, 5) == ""
+    }
+}
+
+test "reading and routing a key press allocates nothing once warmed up" {
+    let l = Lines.new(MAX_LINE)
+    let r = messages.Request.new()
+    let key: [u8] = b"{\"id\":123456789,\"method\":\"term.input\",\"params\":{\"term_id\":\"t1\",\"data\":\"G1tB\"}}\n"
+    let before: u64 = 0
+    let read: u64 = 0
+    for i in 0..200 {
+        if i == 50 { before = std.perf.heap_allocs() }
+        l.buf.push_bytes(key)
+        loop {
+            let cut = l.next()
+            let .Line { from, to } = cut else { break }
+            messages.parse(l.buf.view_range(from, to), mut r)?
+            if route(r.method) is .Term { read += 1 }
+        }
+    }
+    assert std.perf.heap_allocs() == before
+    assert read == 200
+}

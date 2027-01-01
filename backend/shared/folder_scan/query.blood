@@ -1,0 +1,52 @@
+/// What to look for, made ready for many files: the pattern, and the texts the index can look for.
+namespace folder_scan
+
+@derive(std.Json) pub struct TextParams { pub query: str, pub case_sensitive: Option<bool>, pub regex: Option<bool>, pub limit: Option<u64> }
+
+/// A compiled query. `whole`: the pattern can't touch a line's end, so it may scan many lines at
+/// once. Otherwise the search goes line by line, over the lines that have `must` in them.
+/// `needed`: every match has one text of each entry in it; the index can look for those.
+/// `one_each`: a file counts once. With `defined_near`, only definitions count, and that file's own come first.
+pub struct Query { pub pattern: regex.Matcher, pub whole: bool, pub must: Option<regex.Matcher>, pub needed: Vec<Vec<str>>, pub limit: u64, pub one_each: bool, pub defined_near: Option<str> }
+
+pub fn query_of(p: TextParams) -> Query fails { regex.Refused } {
+    let text = if p.regex ?? false { p.query.clone() } else { text_helpers.escaped(p.query) }
+    let parsed = regex.parse_runtime(if p.case_sensitive ?? false { text } else { "(?i)$text" })?
+    let info = parsed.info()
+    let whole = parsed.allows_whole_buf() && !info.can_match_newline
+    // Every match has at least one of these in it.
+    let one_of: Vec<str> = []
+    let fold = ""
+    for l in info.required_literals {
+        one_of.push(l.text.clone())
+        if l.fold { fold = "(?i)" }
+    }
+    let needed: Vec<Vec<str>> = []
+    if p.regex ?? false {
+        needed = parsed.required_literal_sets()
+        needed.push(one_of.clone())
+    } else {
+        needed = parts_of(p.query, !(p.case_sensitive ?? false))
+    }
+    let must: Option<regex.Matcher> = Option.None
+    if !whole && !one_of.is_empty() {
+        let either = fold
+        for i in 0..one_of.len() { either = "$either${if i > 0 { "|" } else { "" }}${text_helpers.escaped(one_of[i])}" }
+        must = Option.Some(regex.Matcher.from_parsed(regex.parse_runtime(either)?, regex.CompileOptions { budget: .Runtime })?)
+    }
+    Query { pattern: regex.Matcher.from_parsed(parsed, regex.CompileOptions { budget: .Runtime })?, whole, must, needed, limit: p.limit ?? 500, one_each: false, defined_near: Option.None }
+}
+
+/// What a file with `text` in it has for sure. Without case, letters outside ASCII may differ.
+priv fn parts_of(text: str, fold: bool) -> Vec<Vec<str>> {
+    if !fold { return [[text.clone()]] }
+    let out: Vec<Vec<str>> = []
+    let b: [u8] = text
+    let from: u64 = 0
+    for i in 0..b.len() + 1 {
+        if i < b.len() && b[i] < 128 { continue }
+        if i > from { out.push([text[from..i].clone()]) }
+        from = i + 1
+    }
+    out
+}

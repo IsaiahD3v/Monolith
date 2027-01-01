@@ -1,0 +1,335 @@
+/// These run on real folders. As root, the read-only tests can't see the refusal a user gets: see `is_root`.
+namespace files
+
+priv fn plain(_path: str, first: str) -> str { if first.starts_with("#!") { "script" } else { "plain" } }
+
+/// The answer, or the error code.
+priv fn ask(s: State, root: str, method: str, params: str) -> str needs { std.sys.Fs, std.os.Libc, AttributeSys } {
+    handle(method, params, .Some(root.clone()), s, plain) catch { messages.Fail { code, .. } => code }
+}
+
+priv fn read_at(s: State, root: str, path: str) -> str needs { std.sys.Fs, std.os.Libc, AttributeSys } {
+    ask(s, root, "file.read", "{\"path\":${messages.quote(path)}}")
+}
+
+/// `more`: further fields, starting with a comma.
+priv fn write_at(s: State, root: str, path: str, text: str, more: str) -> str needs { std.sys.Fs, std.os.Libc, AttributeSys } {
+    ask(s, root, "file.write", "{\"path\":${messages.quote(path)},\"text\":${messages.quote(text)}$more}")
+}
+
+priv fn move_to(s: State, root: str, from: str, to: str) -> str needs { std.sys.Fs, std.os.Libc, AttributeSys } {
+    ask(s, root, "file.rename", "{\"from\":${messages.quote(from)},\"to\":${messages.quote(to)}}")
+}
+
+priv fn field(json: str, name: str) -> str {
+    std.json.Cursor.new(json).str_or(name, "?") ?? "?"
+}
+
+priv fn put(path: str, d: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, d)?
+}
+
+priv fn chmod(path: str, mode: u32) needs { std.sys.Fs, std.os.Libc } {
+    let fd = std.sys.Fs.open(path, .Read) catch { _ => return }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.os.fchmod(fd.borrow().raw_fd(), mode) catch { _ => () }
+}
+
+priv fn mode_of(path: str) -> u16 needs { std.sys.Fs } { (try std.sys.Fs.stat(path)).ok().map({ move st => st.mode & 0o777 }) ?? 0 }
+
+/// How many entries a folder has: a save must leave no temporary file.
+priv fn count(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.list(dir)?.len() }
+
+priv fn is_root(dir: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let p = std.path.join(dir, "probe")
+    put(p, b"") catch { _ => () }
+    chmod(p, 0o444)
+    let yes = writable(p)
+    let _ = try std.sys.Fs.remove(p)
+    yes
+}
+
+test "read, edit, save, read again" {
+    provide { std.sys.Host, std.os.Libc, AttributeSys } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = folder_rules.resolve_root(t.path())?
+        let s = State.new()
+        defer State.free(move s)
+        for name in ["plain.txt", "it's a \"file\" $$HOME.txt", "line\nbreak.txt", "émoji 🎉.txt", "-rf", "back\\slash", " "] {
+            let p = std.path.join(root, name)
+            put(p, b"#!x\none\ntwo")?
+            let r = read_at(s, root, p)
+            assert field(r, "path") == p
+            assert field(r, "text") == "#!x\none\ntwo"
+            assert field(r, "language") == "script"
+            let w = write_at(s, root, p, "one\n", ",\"version\":\"${field(r, "version")}\"")
+            assert std.sys.Fs.read_text(p)? == "one\n"
+            assert field(w, "version") == field(read_at(s, root, p), "version")
+            assert field(ask(s, root, "file.stat", "{\"path\":${messages.quote(p)}}"), "version") == field(w, "version")
+        }
+        assert count(root)? == 7
+        // An empty file, and a byte order mark with CRLF.
+        let e = std.path.join(root, "empty")
+        put(e, b"")?
+        assert field(read_at(s, root, e), "text") == ""
+        assert write_at(s, root, e, "", "").contains("\"size\":0")
+        let b = std.path.join(root, "bom")
+        put(b, b"\xEF\xBB\xBFa\r\nb")?
+        let r = read_at(s, root, b)
+        assert field(r, "encoding") == "utf-8-bom" && field(r, "eol") == "crlf"
+        let _ = write_at(s, root, b, "a\nc", "")
+        assert std.sys.Fs.read_text(b)? == "\u{FEFF}a\r\nc"
+        let _ = write_at(s, root, b, "a\nc", ",\"encoding\":\"utf-8\",\"eol\":\"lf\"")
+        assert std.sys.Fs.read_text(b)? == "a\nc"
+    }
+}
+
+test "what can't be read says why" {
+    provide { std.sys.Host, std.os.Libc, AttributeSys } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = folder_rules.resolve_root(t.path())?
+        let s = State.new()
+        defer State.free(move s)
+        let p = std.path.join(root, "f")
+        assert read_at(s, root, p) == "not_found"
+        assert read_at(s, root, root) == "is_dir"
+        assert read_at(s, root, "f") == "bad_request"
+        assert read_at(s, root, "") == "bad_request"
+        assert read_at(s, root, "/a\0b") == "bad_request"
+        assert ask(s, root, "file.read", "{}") == "bad_request"
+        assert ask(s, root, "file.delete", "{}") == "unknown_method"
+        assert ask(s, root, "file.stat", "{\"path\":${messages.quote(p)}}") == "not_found"
+        put(p, b"a\0b")?
+        assert read_at(s, root, p) == "binary"
+        assert read_at(s, root, "$p/x") == "not_dir"
+        put(p, b"caf\xE9")?
+        assert read_at(s, root, p) == "encoding"
+        if true {
+            let fd = std.sys.Fs.open(p, .Truncate)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.truncate(fd, MAX_READ + 1)?
+        }
+        assert read_at(s, root, p) == "too_large"
+        assert field(ask(s, root, "file.stat", "{\"path\":${messages.quote(p)}}"), "version") == ""
+        // A link to itself.
+        std.sys.Fs.symlink("loop", std.path.join(root, "loop"))?
+        assert read_at(s, root, std.path.join(root, "loop")) == "io"
+        assert code(try folder_rules.resolve_root(p)) == "not_dir"
+        assert code(try folder_rules.resolve_root("$root/nothing")) == "not_found"
+    }
+}
+
+priv fn code(r: Result<str, messages.Fail>) -> str { match r { .Ok(_) => "ok", .Err(e) => e.code.clone() } }
+
+test "a change on disk is never overwritten unseen" {
+    provide { std.sys.Host, std.os.Libc, AttributeSys } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = folder_rules.resolve_root(t.path())?
+        let s = State.new()
+        defer State.free(move s)
+        let p = std.path.join(root, "a.py")
+        put(p, b"x = 10\n")?
+        let v = field(read_at(s, root, p), "version")
+        // The same length and the same time: only the bytes tell.
+        let before = std.sys.Fs.stat(p)?.modified
+        put(p, b"x = 20\n")?
+        std.sys.Fs.set_times(p, .At { value: before }, .At { value: before })?
+        assert std.sys.Fs.stat(p)?.modified == before
+        assert write_at(s, root, p, "x = 30\n", ",\"version\":\"$v\"") == "conflict"
+        assert std.sys.Fs.read_text(p)? == "x = 20\n"
+        assert count(root)? == 1
+        // Changed back: nothing was lost, so no conflict.
+        put(p, b"x = 10\n")?
+        assert write_at(s, root, p, "x = 30\n", ",\"version\":\"$v\"") != "conflict"
+        // Deleted.
+        std.sys.Fs.remove(p)?
+        assert write_at(s, root, p, "x = 40\n", ",\"version\":\"$v\"") == "conflict"
+        assert !std.sys.Fs.exists(p)?
+        let _ = write_at(s, root, p, "x = 40\n", ",\"version\":\"$v\",\"overwrite\":true")
+        assert std.sys.Fs.read_text(p)? == "x = 40\n"
+        assert write_at(s, root, p, "", ",\"eol\":\"cr\"") == "bad_request"
+        assert write_at(s, root, p, "", ",\"encoding\":\"latin1\"") == "bad_request"
+        assert std.sys.Fs.read_text(p)? == "x = 40\n"
+    }
+}
+
+/// Changed after the first check and before the rename.
+test "the last look at the disk is right before the rename" {
+    provide { std.sys.Host, std.os.Libc, AttributeSys } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = t.join("f")?
+        put(p, b"new\n")?
+        replace(p, p, b"mine\n", .Some(scan(b"old\n").version())) catch { messages.Fail { code, .. } => assert code == "conflict", _ => assert false }
+        assert std.sys.Fs.read_text(p)? == "new\n"
+        assert count(t.path())? == 1
+    }
+}
+
+test "saving keeps the mode and goes through symlinks" {
+    provide { std.sys.Host, std.os.Libc, AttributeSys } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = folder_rules.resolve_root(t.path())?
+        let s = State.new()
+        defer State.free(move s)
+        let p = std.path.join(root, "run.sh")
+        put(p, b"a\n")?
+        for mode in [0o755u32, 0o600, 0o666, 0o640] {
+            chmod(p, mode)
+            let _ = write_at(s, root, p, "b\n", "")
+            assert mode_of(p).to_u32() == mode
+        }
+        let l = std.path.join(root, "link")
+        std.sys.Fs.symlink("run.sh", l)?
+        let _ = write_at(s, root, l, "c\n", "")
+        assert std.sys.Fs.stat(l)?.kind is .Symlink
+        assert std.sys.Fs.read_text(p)? == "c\n"
+        // A link that leads nowhere: the save makes the file it names.
+        let d = std.path.join(root, "dangling")
+        std.sys.Fs.symlink("made", d)?
+        assert read_at(s, root, d) == "not_found"
+        let _ = write_at(s, root, d, "d\n", "")
+        assert std.sys.Fs.stat(d)?.kind is .Symlink
+        assert std.sys.Fs.read_text(std.path.join(root, "made"))? == "d\n"
+        assert write_at(s, root, std.path.join(root, "no/such/f"), "x", "") == "not_found"
+        assert count(root)? == 4
+        // Read-only. Root may write anything, so only another user sees the refusal.
+        chmod(p, 0o444)
+        let r = write_at(s, root, p, "e\n", "")
+        if is_root(root) { assert r != "permission" } else {
+            assert r == "permission"
+            assert std.sys.Fs.read_text(p)? == "c\n"
+            assert read_at(s, root, p).contains("\"readonly\":true")
+        }
+    }
+}
+
+/// What a system tool prints.
+priv fn printed(argv: [str]) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(argv[0])
+    cmd.args = argv[1..].to_vec()
+    std.sys.Process.run(cmd)?.stdout.clone()
+}
+
+test "on macOS a save keeps Finder tags and the ACL" {
+    if !(std.os.target() is .MacOs) { return }
+    provide { std.sys.Host, std.os.Libc, AttributeSys } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = folder_rules.resolve_root(t.path())?
+        let s = State.new()
+        defer State.free(move s)
+        let p = std.path.join(root, "a.txt")
+        put(p, b"a")?
+        chmod(p, 0o640)
+        let _ = printed(["/usr/bin/xattr", "-w", "com.apple.metadata:_kMDItemUserTags", "red", p.clone()])?
+        let _ = printed(["/bin/chmod", "+a", "everyone allow execute", p.clone()])?
+        let _ = write_at(s, root, p, "b", "")
+        assert std.sys.Fs.read_text(p)? == "b"
+        assert mode_of(p).to_u32() == 0o640
+        assert printed(["/usr/bin/xattr", "-p", "com.apple.metadata:_kMDItemUserTags", p.clone()])?.trim() == "red"
+        assert printed(["/bin/ls", "-le", p.clone()])?.contains("everyone allow execute")
+    }
+}
+
+test "nothing outside the root changes" {
+    provide { std.sys.Host, std.os.Libc, AttributeSys } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let top = folder_rules.resolve_root(t.path())?
+        let root = std.path.join(top, "in")
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all("${root}side")?
+        let s = State.new()
+        defer State.free(move s)
+        let o = std.path.join(top, "out.txt")
+        put(o, b"out\n")?
+        let l = std.path.join(root, "link")
+        std.sys.Fs.symlink("../out.txt", l)?
+        std.sys.Fs.symlink("..", std.path.join(root, "up"))?
+        for p in [o.clone(), "$root/../out.txt", l.clone(), "$root/up/out.txt", "$root/up/new", "${root}side/x"] {
+            assert write_at(s, root, p, "x", "") == "outside_root"
+        }
+        for m in ["file.create", "file.mkdir"] {
+            for p in ["$top/n", "$root/../n", "$root/up/n", "${root}side/n", "$top/a/b/c", root.clone()] {
+                assert ask(s, root, m, "{\"path\":${messages.quote(p)}}") == "outside_root"
+            }
+        }
+        put(std.path.join(root, "f"), b"f")?
+        assert move_to(s, root, "$root/f", "$top/f") == "outside_root"
+        assert move_to(s, root, o, "$root/o") == "outside_root"
+        assert move_to(s, root, root, "$top/other") == "outside_root"
+        assert std.sys.Fs.read_text(o)? == "out\n"
+        // Read first, it may be written, also through the link. Its neighbours still may not.
+        let _ = read_at(s, root, o)
+        let _ = write_at(s, root, l, "mine\n", "")
+        assert std.sys.Fs.read_text(o)? == "mine\n"
+        assert write_at(s, root, "$top/out2.txt", "x", "") == "outside_root"
+        assert code(try handle("file.create", "{\"path\":\"$top/n\"}", .None, s, plain)) == "outside_root"
+        assert count(top)? == 3
+    }
+}
+
+test "create, mkdir and rename replace nothing" {
+    provide { std.sys.Host, std.os.Libc, AttributeSys } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = folder_rules.resolve_root(t.path())?
+        let s = State.new()
+        defer State.free(move s)
+        let a = std.path.join(root, "a/b/c.txt")
+        let arg = "{\"path\":${messages.quote(a)}}"
+        assert field(ask(s, root, "file.create", arg), "path") == a
+        put(a, b"keep")?
+        assert ask(s, root, "file.create", arg) == "exists"
+        assert ask(s, root, "file.mkdir", arg) == "exists"
+        assert ask(s, root, "file.mkdir", "{\"path\":\"$root/a/b/\"}") == "exists"
+        assert ask(s, root, "file.create", "{\"path\":\"$a/x\"}") == "not_dir"
+        assert ask(s, root, "file.create", "{\"path\":\"$root/a/..\"}") == "bad_request"
+        std.sys.Fs.symlink("nowhere", std.path.join(root, "dangling"))?
+        assert ask(s, root, "file.create", "{\"path\":\"$root/dangling\"}") == "exists"
+        let b = std.path.join(root, "b.txt")
+        put(b, b"other")?
+        assert move_to(s, root, a, b) == "exists"
+        assert move_to(s, root, a, "$root/dangling") == "exists"
+        assert move_to(s, root, a, a) == "exists"
+        assert move_to(s, root, "$root/nothing", "$root/n") == "not_found"
+        assert move_to(s, root, a, "$root/no/n") == "not_found"
+        assert !std.sys.Fs.exists("$root/n")?
+        assert move_to(s, root, "$root/a", "$root/a/b/d") == "bad_request"
+        assert std.sys.Fs.read_text(a)? == "keep" && std.sys.Fs.read_text(b)? == "other"
+        // A file, a folder with something in it, a link itself, and a change of case.
+        assert field(move_to(s, root, a, "$root/A.txt"), "path") == "$root/A.txt"
+        assert std.sys.Fs.read_text("$root/A.txt")? == "keep"
+        assert !move_to(s, root, "$root/a", "$root/z").contains("exists")
+        assert std.sys.Fs.exists("$root/z/b")? && !std.sys.Fs.exists("$root/a")?
+        let _ = move_to(s, root, "$root/dangling", "$root/moved")
+        assert std.sys.Fs.read_link("$root/moved")? == "nowhere"
+        let _ = move_to(s, root, "$root/A.txt", "$root/a.TXT")
+        assert std.sys.Fs.read_text("$root/a.TXT")? == "keep"
+        assert std.sys.Fs.list(root)?.any({ e => e.name == "a.TXT" })
+        assert !std.sys.Fs.list(root)?.any({ e => e.name == "A.txt" })
+        if std.sys.Fs.exists("$root/B.txt")? {
+            // The disk takes `b.txt` and `B.txt` for one name, as a Mac's does.
+            assert ask(s, root, "file.create", "{\"path\":\"$root/B.txt\"}") == "exists"
+            assert ask(s, root, "file.mkdir", "{\"path\":\"$root/B.txt\"}") == "exists"
+            assert move_to(s, root, "$root/a.TXT", "$root/B.txt") == "exists"
+            assert !move_to(s, root, "$root/z", "$root/Z").contains("exists")
+            assert std.sys.Fs.list(root)?.any({ e => e.name == "Z" })
+        } else {
+            // Two names of one file are two entries: renaming one onto the other would lose a name.
+            std.sys.Fs.link_os(std.path.OsPath.from_str(b), std.path.OsPath.from_str("$root/B.txt"))?
+            assert move_to(s, root, b, "$root/B.txt") == "exists"
+        }
+        assert std.sys.Fs.read_text(b)? == "other" && std.sys.Fs.read_text("$root/a.TXT")? == "keep"
+        // A folder never moves onto one that has files.
+        std.sys.Fs.make_dir_all("$root/full/x")?
+        assert move_to(s, root, "$root/z", "$root/full") == "exists"
+    }
+}

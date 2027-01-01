@@ -1,0 +1,12 @@
+/// Names that may be meant while one is being typed.
+Package {
+    name: "completion"
+    caps: [.Env, .Fs]
+    deps: [
+        Dep { name: "messages", caps: [] }
+        Dep { name: "text_helpers", caps: [] }
+        Dep { name: "languages", caps: [] }
+        Dep { name: "folder_scan", caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "regex", source: .Blood }
+    ]
+}

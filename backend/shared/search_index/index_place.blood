@@ -1,0 +1,27 @@
+/// Where the index of a folder is kept.
+namespace search_index
+
+/// Indexes of this many projects are kept.
+priv const KEEP: u64 = 8
+
+/// Where the index of `root` is, without its ending, and the folder it is in.
+priv fn place_of(root: str, env: [(str, str)]) -> Option<(str, str)> {
+    let home = text_helpers.env_value(env, "HOME")
+    if home.is_empty() { return .None }
+    let dir = if std.os.macos() { "$home/Library/Caches/Monolith/index" } else { "$home/.cache/monolith/index" }
+    let name = std.enc.hex_32(std.hash.blake3(root))
+    .Some((dir.clone(), "$dir/$name"))
+}
+
+/// Removes the indexes of projects that weren't opened for longest.
+priv fn forget_old(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<(i64, str)> = []
+    for e in std.sys.Fs.list(dir)? {
+        if e.name.ends_with(".idx") { found.push((std.sys.Fs.lstat("$dir/${e.name}")?.modified.ns, e.name[0..e.name.len() - 4].clone())) }
+    }
+    if found.len() <= KEEP { return }
+    found.sort()
+    for (_, name) in found.view_of()[0..found.len() - KEEP] {
+        for end in [".idx", ".lock", ".new"] { let _ = try std.sys.Fs.remove("$dir/$name$end") }
+    }
+}

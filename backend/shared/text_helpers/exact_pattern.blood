@@ -1,0 +1,13 @@
+/// Turns a text into a search pattern that matches only that text.
+namespace text_helpers
+
+/// `s` as a pattern that matches only itself.
+pub fn escaped(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8)
+    for c in std.bytes.of_str(s) {
+        let word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '_' || c >= 128 || c < 32
+        if !word { out.push_byte('\\') }
+        out.push_byte(c)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

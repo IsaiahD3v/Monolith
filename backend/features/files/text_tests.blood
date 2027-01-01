@@ -1,0 +1,80 @@
+/// A file that is opened and saved keeps every byte that wasn't edited.
+namespace files
+
+/// What a save writes when the app sends back `text` for a file holding `old` and names no line ending.
+priv fn saved(old: [u8], text: str) -> str {
+    let seen = scan(old)
+    let like = std.bytes.Bytes.new()
+    like.push_bytes(old)
+    let out = bytes_of(text, seen.has_bom(), seen.is_crlf(), if seen.is_mixed() { .Some(move like) } else { .None })
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn shown(old: [u8]) -> str {
+    let raw = std.bytes.Bytes.new()
+    raw.push_bytes(old)
+    text_of(move raw, scan(old)) ?? "not UTF-8"
+}
+
+test "line endings and the byte order mark are taken off for the app" {
+    assert shown(b"a\r\nb\nc") == "a\nb\nc"
+    assert shown(b"\xEF\xBB\xBFa\n") == "a\n"
+    assert shown(b"a\rb\n") == "a\rb\n"
+    assert shown(b"") == ""
+    assert shown(b"\xFF") == "not UTF-8"
+    assert !scan(b"\xEF\xBB").has_bom()
+    assert !scan(b"").has_bom()
+    assert scan(b"a\r\nb\r\n").is_crlf() && !scan(b"a\r\nb\r\n").is_mixed()
+    assert scan(b"a\r\nb\nc\n").is_mixed() && !scan(b"a\r\nb\nc\n").is_crlf()
+}
+
+test "an edit in a file with mixed endings touches only the edited lines" {
+    let old = "one\r\ntwo\nthree\r\nfour\r\nfive"
+    assert saved(old, "one\ntwo\nthree\nfour\nfive") == old
+    assert saved(old, "one\nTWO\nthree\nfour\nfive") == "one\r\nTWO\r\nthree\r\nfour\r\nfive"
+    assert saved(old, "zero\none\ntwo\nthree\nfour\nfive") == "zero\r\n$old"
+    assert saved(old, "one\ntwo\nthree\nfour\nfive\n") == "one\r\ntwo\nthree\r\nfour\r\nfive\r\n"
+    assert saved(old, "one\ntwo\nfive") == "one\r\ntwo\nfive"
+    assert saved(old, "") == ""
+    // The same line twice: the match from the bottom must not run into the one from the top.
+    assert saved("a\r\na\n", "a\n") == "a\r\n"
+    assert saved("a\r\na\n", "a\na\na\n") == "a\r\na\n" || saved("a\r\na\n", "a\na\na\n") == "a\r\na\na\n"
+}
+
+test "pasted CRLF doesn't end up doubled" {
+    assert saved("a\r\nb\r\n", "a\nx\r\nb\n") == "a\r\nx\r\nb\r\n"
+    assert saved("a\nb\n", "a\nx\r\nb\n") == "a\nx\nb\n"
+}
+
+test "a file that wasn't edited comes back byte for byte" (seed: u64, mut t: std.Tape) {
+    let old = std.bytes.Bytes.new()
+    for _ in 0..t.pick(24) {
+        match t.pick(5) {
+            0 => old.push_str("\r\n")
+            1 => old.push_str("\n")
+            2 => old.push_str("\r")
+            3 => old.push_str("ab")
+            _ => old.push_str("é")
+        }
+    }
+    assert saved(old, shown(old)) == std.text.from_utf8_lossy(old)
+}
+
+test "a file read in pieces scans the same" (seed: u64, mut t: std.Tape) {
+    let d = std.bytes.Bytes.new()
+    for _ in 0..t.pick(20) {
+        let c: u8 = match t.pick(6) { 0 | 1 => '\r', 2 | 3 => '\n', 4 => 0xEF, _ => 0xBB }
+        d.push_byte(c)
+    }
+    let whole = scan(d)
+    let pieces = Scan.new()
+    let at: u64 = 0
+    while at < d.len() {
+        let end = std.num.min(d.len(), at + 1 + t.pick(4))
+        pieces.push(d.view_range(at, end))
+        at = end
+    }
+    assert whole.version() == pieces.version()
+    assert whole.has_bom() == pieces.has_bom()
+    assert (whole.lines, whole.crlf, whole.odd, whole.size) == (pieces.lines, pieces.crlf, pieces.odd, pieces.size)
+}

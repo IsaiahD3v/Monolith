@@ -1,0 +1,28 @@
+/// That other process: `monolith-core --index ROOT` builds one index and exits.
+namespace program
+
+/// Third argument of `--index ROOT`: stdin is a pipe from the core, and its end means "stop".
+priv const ATTACHED: str = "attached"
+
+/// `monolith-core --index ROOT`: builds the index of a folder in the background and exits.
+priv fn index(root: str, attached: bool) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process, std.tasks.Tasks, PrioritySys } {
+    lower_process()
+    let env = shell_environment.own_env()
+    if !attached { return index_root(root, env) }
+    scope {
+        let guard = fork {
+            let none = std.bytes.Bytes.new()
+            while (std.sys.Stdio.read_in(mut none) catch { _ => 0 }) > 0 { none.clear() }
+            std.sys.Process.exit(1)
+        }
+        std.sys.Process.exit(index_root(root, env))
+        guard.cancel()
+    }
+    0
+}
+
+/// Builds the index of `root` and returns the exit code of the process.
+priv fn index_root(root: str, env: Vec<(str, str)>) -> u8 needs { std.sys.Fs, std.tasks.Tasks } {
+    if search_index.build(root, env) { 0 } else { 1 }
+}

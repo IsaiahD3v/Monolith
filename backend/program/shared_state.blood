@@ -1,0 +1,104 @@
+/// What the tasks share: the queues, the open folder, the environment and the state of the features.
+namespace program
+
+/// What the tasks share.
+struct Core {
+    out: std.sync.Channel<str>
+    /// Kept for as long as the core runs: a channel closes when its last sink is released.
+    out_sink: std.sync.Sink<str>
+    /// Lines that were written, emptied, to be used again.
+    spare: std.sync.Channel<str>
+    changes: std.sync.Channel<Job>
+    shell: std.sync.Channel<Job>
+    tools: std.sync.Channel<Job>
+    git: std.sync.Channel<Job>
+    account: std.sync.Channel<Job>
+    sign_in: source_control.SignIn
+    search: std.sync.Channel<Search>
+    newest: std.sync.Mutex<Newest>
+    reads: std.sync.Channel<Job>
+    host: terminals.Host
+    files: files.State
+    env: std.sync.Mutex<Vec<(str, str)>>
+    folder: std.sync.Mutex<Option<std.sync.Shared<Folder>>>
+    to_watch: std.sync.Channel<std.sync.Shared<Folder>>
+    to_index: std.sync.Channel<std.sync.Shared<Folder>>
+    /// `fs.changed` lines on their way from the watcher to `out`.
+    seen: std.sync.Channel<str>
+    seen_sink: std.sync.Sink<str>
+    index: std.sync.Mutex<Changes>
+    env_ready: std.sync.Latch
+    changes_done: std.sync.Latch
+    watch_done: std.sync.Latch
+    host_done: std.sync.Latch
+    out_done: std.sync.Latch
+}
+
+pub fn Core.new(move host: terminals.Host) -> Core {
+    let out = std.sync.Channel.unbounded<str>()
+    let seen = std.sync.Channel.unbounded<str>()
+    Core {
+        out_sink: out.sink()
+        spare: std.sync.Channel.new<str>(8)
+        seen_sink: seen.sink()
+        out
+        seen
+        changes: std.sync.Channel.unbounded<Job>()
+        shell: std.sync.Channel.unbounded<Job>()
+        tools: std.sync.Channel.unbounded<Job>()
+        git: std.sync.Channel.unbounded<Job>()
+        account: std.sync.Channel.unbounded<Job>()
+        sign_in: source_control.SignIn.new()
+        search: std.sync.Channel.unbounded<Search>()
+        newest: std.sync.Mutex.new<Newest>(Newest { files: .None, text: .None, symbols: .None, names: .None, replace: .None })
+        reads: std.sync.Channel.unbounded<Job>()
+        host
+        files: files.State.new()
+        env: std.sync.Mutex.new<Vec<(str, str)>>([])
+        folder: std.sync.Mutex.new<Option<std.sync.Shared<Folder>>>(.None)
+        to_watch: std.sync.Channel.unbounded<std.sync.Shared<Folder>>()
+        to_index: std.sync.Channel.unbounded<std.sync.Shared<Folder>>()
+        index: std.sync.Mutex.new<Changes>(Changes.new())
+        env_ready: std.sync.Latch.new(1)
+        changes_done: std.sync.Latch.new(1)
+        watch_done: std.sync.Latch.new(1)
+        host_done: std.sync.Latch.new(1)
+        out_done: std.sync.Latch.new(1)
+    }
+}
+
+pub fn Core.release(move c: Core) needs { std.sys.Fs } {
+    let Core { out, spare, out_sink, seen_sink, changes, shell, tools, git, account, sign_in, search, newest, reads, host, files: known, env, folder, to_watch, to_index, seen, index, .. } = move c
+    out_sink.release()
+    seen_sink.release()
+    out.release()
+    spare.release()
+    changes.release()
+    shell.release()
+    tools.release()
+    git.release()
+    account.release()
+    source_control.SignIn.free(move sign_in)
+    reads.release()
+    seen.release()
+    host.release()
+    files.State.free(move known)
+    let _ = env.into_inner()
+    let _ = index.into_inner()
+    search.close_drain { move s => { let Search { job: _, stop } = move s; stop.release() } }
+    let Newest { files: a, text: b, symbols: d, names: e, replace: g } = newest.into_inner()
+    end_search(move a)
+    end_search(move b)
+    end_search(move d)
+    end_search(move e)
+    end_search(move g)
+    to_watch.close_drain { move f => end_folder(move f) }
+    to_index.close_drain { move f => end_folder(move f) }
+    if folder.into_inner() is .Some(f) { end_folder(move f) }
+}
+
+pub fn Core.send(c: Core, move line: str) { let _ = c.out.send(move line) }
+
+pub fn Core.root(c: Core) -> Option<str> {
+    c.folder.with { mut f => if f is .Some(s) { .Some(s.with { x => x.root.clone() }) } else { .None } }
+}

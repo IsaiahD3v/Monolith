@@ -1,0 +1,306 @@
+/// No lost work: a save against every single failure, every moment another program can write the
+/// file, and random runs of reads, saves and outside changes, compared with a plain model.
+namespace files
+
+/// What happens to the `at`-th file call of a save, counted from 1.
+@derive(Copy, Eq, Show) priv enum Trouble { Nothing, Fails, Dies, Rewritten, Replaced, Removed }
+
+priv struct Steps { count: u64 = 0, at: u64 = 0, trouble: Trouble = .Nothing, path: str = "", calls: Vec<str> = [] }
+
+priv shareable service Script {
+    fn begin(path: str, at: u64, trouble: Trouble)
+    /// Notes one call. What has to happen before it.
+    fn step(call: str) -> Trouble
+    /// The calls since `begin`.
+    fn calls() -> Vec<str>
+    fn path() -> str
+}
+
+priv layer Script.Live: Script {
+    let state: std.sync.Shared<std.sync.Mutex<Steps>> = std.sync.Shared.new_mutex<Steps>(Steps {})
+    fn begin(path: str, at: u64, trouble: Trouble) {
+        std.sync.Shared.with_mutex<Steps, ()>(state, |mut s: Steps| { s = Steps { at, trouble, path: path.clone() } })
+    }
+    fn step(call: str) -> Trouble {
+        std.sync.Shared.with_mutex<Steps, Trouble>(state, |mut s: Steps| -> Trouble {
+            s.count += 1
+            s.calls.push(call.clone())
+            if s.at == 0 { return .Nothing }
+            if s.count == s.at || (s.trouble is .Dies && s.count > s.at) { s.trouble } else { .Nothing }
+        })
+    }
+    fn calls() -> Vec<str> { std.sync.Shared.with_mutex<Steps, Vec<str>>(state, |mut s: Steps| -> Vec<str> { s.calls.clone() }) }
+    fn path() -> str { std.sync.Shared.with_mutex<Steps, str>(state, |mut s: Steps| -> str { s.path.clone() }) }
+}
+
+/// What the other program writes. As long as `FIRST`, so that only the bytes tell them apart.
+priv const FIRST: str = "one\r\ntwo\nthree\n"
+
+priv const THEIRS: str = "ONE\r\nTWO\nTHREE\n"
+
+priv fn meddle(call: str) needs { std.sys.Fs, Script } fails { std.sys.IoError } {
+    let path = Script.path()
+    match Script.step(call) {
+        .Nothing => {}
+        .Fails | .Dies => fail std.sys.io_of(std.os.ENOSPC, path)
+        .Rewritten => put(path, THEIRS)?
+        .Replaced => { put("$path.theirs", THEIRS)?; std.sys.Fs.rename("$path.theirs", path)? }
+        .Removed => { let _ = try std.sys.Fs.remove(path) }
+    }
+}
+
+/// The disk, with trouble before the call that the script names.
+priv layer Troubled: std.sys.Fs needs { std.sys.Fs, Script } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { meddle("stat")?; std.sys.Fs.stat(path)? }
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } { meddle("stat_fd")?; std.sys.Fs.stat_fd(fd)? }
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { meddle("size")?; std.sys.Fs.size(fd)? }
+    fn resolve(path: str) -> str fails { std.sys.IoError } { meddle("resolve")?; std.sys.Fs.resolve(path)? }
+    fn exists(path: str) -> bool fails { std.sys.IoError } { meddle("exists")?; std.sys.Fs.exists(path)? }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { meddle("open")?; std.sys.Fs.open(path, how)? }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        meddle("open new")?
+        std.sys.Fs.open_mode_os(path, how, mode)?
+    }
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        meddle("read_at")?
+        std.sys.Fs.read_at(fd, at, len, mut into)?
+    }
+    /// Fails like a full disk: half of it is written.
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        meddle("write_all") catch { e => {
+            let _ = try std.sys.Fs.write_all(fd, bytes[0..bytes.len() / 2])
+            fail e
+        } }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } { meddle("sync")?; std.sys.Fs.sync(fd, how)? }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        meddle("close") catch { e => { std.sys.Fs.close_quiet(move fd); fail e } }
+        std.sys.Fs.close(move fd)?
+    }
+    fn rename(from: str, to: str) fails { std.sys.IoError } { meddle("rename")?; std.sys.Fs.rename(from, to)? }
+    fn remove(path: str) fails { std.sys.IoError } { meddle("remove")?; std.sys.Fs.remove(path)? }
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } { meddle("sync_dir")?; std.sys.Fs.sync_dir_os(dir)? }
+    ..
+}
+
+/// Saves `FIRST` with `two` changed, after it was read.
+priv fn save_read(s: State, root: str, path: str, version: str) -> str needs { std.sys.Fs, std.os.Libc, AttributeSys, Script } {
+    provide { Troubled } { write_at(s, root, path, "one\nmine\nthree\n", ",\"version\":\"$version\"") }
+}
+
+priv const MINE: str = "one\r\nmine\nthree\n"
+priv fn bytes_in(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? []) }
+
+test "a save that fails anywhere leaves the old file, whole, and nothing beside it" {
+    provide { std.sys.Host, std.os.Libc, AttributeSys, Script.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = folder_rules.resolve_root(t.path())?
+        let s = State.new()
+        defer State.free(move s)
+        let path = "$root/a.txt"
+        for trouble in [Trouble.Fails, Trouble.Dies] {
+            let at: u64 = 0
+            let failed: u64 = 0
+            loop {
+                at += 1
+                put(path, FIRST)?
+                let version = field(read_at(s, root, path), "version")
+                Script.begin(path, at, trouble)
+                let answer = save_read(s, root, path, version)
+                if Script.calls().len() < at { break }
+                let now = bytes_in(path)
+                if answer.starts_with("{") {
+                    // Only what comes after the rename may go wrong without the save failing.
+                    assert now == MINE
+                } else {
+                    failed += 1
+                    assert now == FIRST
+                }
+                // A process that died can't tidy up; the watcher and the tree don't show its leftovers.
+                if trouble is .Fails { assert count(root)? == 1 }
+                for e in std.sys.Fs.list(root)? { if e.name.starts_with(folder_rules.TEMP_PREFIX) { std.sys.Fs.remove("$root/${e.name}")? } }
+            }
+            assert failed >= 15
+        }
+    }
+}
+
+test "another program's save at any moment is kept, up to the last look at the file" {
+    provide { std.sys.Host, std.os.Libc, AttributeSys, Script.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = folder_rules.resolve_root(t.path())?
+        let s = State.new()
+        defer State.free(move s)
+        let path = "$root/a.txt"
+        for trouble in [Trouble.Rewritten, Trouble.Replaced, Trouble.Removed] {
+            let theirs = if trouble is .Removed { "" } else { THEIRS }
+            let at: u64 = 0
+            let kept: u64 = 0
+            loop {
+                at += 1
+                put(path, FIRST)?
+                let version = field(read_at(s, root, path), "version")
+                Script.begin(path, at, trouble)
+                let answer = save_read(s, root, path, version)
+                let calls = Script.calls()
+                if calls.len() < at { break }
+                let rename = calls.index_of("rename") ?? 0
+                // The last look: exists, open, stat_fd, size, read_at (all of it), read_at (the end), close.
+                // The file can't be locked against others, so what comes later is lost. It must stay this short.
+                let last_look = if trouble is .Rewritten { 3u64 } else { 6 }
+                if !answer.starts_with("{") {
+                    kept += 1
+                    assert bytes_in(path) == theirs
+                } else {
+                    assert at + last_look > rename + 1
+                    // Theirs came after our save.
+                    if at > rename + 1 { assert bytes_in(path) == theirs } else { assert bytes_in(path) == MINE }
+                }
+                assert count(root)? == if trouble is .Removed && bytes_in(path) == "" { 0 } else { 1 }
+            }
+            assert kept >= 15
+        }
+    }
+}
+
+/// Lines without their ending, and the ending of each; the last one has none.
+priv fn lines_of(d: str) -> (Vec<str>, Vec<str>) {
+    let texts: Vec<str> = []
+    let ends: Vec<str> = []
+    let parts = d.split("\n")
+    for i in 0..parts.len() {
+        let p = parts[i]
+        if i + 1 == parts.len() { texts.push(p.clone()); ends.push("") }
+        else if p.ends_with("\r") { texts.push(p[0..p.len() - 1].clone()); ends.push("\r\n") }
+        else { texts.push(p.clone()); ends.push("\n") }
+    }
+    (texts, ends)
+}
+
+priv fn text_in(d: str) -> str { std.text.join(lines_of(d).0, "\n") }
+
+priv fn common(d: str) -> str {
+    let crlf: u64 = 0
+    let ends = lines_of(d).1
+    for e in ends { if e == "\r\n" { crlf += 1 } }
+    if crlf * 2 > ends.len() - 1 { "\r\n" } else { "\n" }
+}
+
+/// What the contract says a save of `text` over `old` writes, both without a byte order mark.
+priv fn wanted(old: Option<str>, text: str, eol: Option<str>) -> str {
+    let lines = text.split("\n")
+    let n = lines.len()
+    let end = eol ?? common(old ?? "")
+    let ends: Vec<str> = []
+    let copied: Vec<bool> = []
+    for i in 0..n { ends.push(if i + 1 == n { "" } else { end.clone() }); copied.push(false) }
+    if eol.is_none() && old is .Some(o) {
+        let (was, was_ends) = lines_of(o)
+        let m = was.len()
+        let top: u64 = 0
+        while top + 1 < n && top + 1 < m && lines[top] == was[top] {
+            ends[top] = was_ends[top].clone()
+            copied[top] = true
+            top += 1
+        }
+        let low: u64 = 0
+        while low < n - top && low < m - top && lines[n - 1 - low] == was[m - 1 - low] {
+            ends[n - 1 - low] = was_ends[m - 1 - low].clone()
+            copied[n - 1 - low] = true
+            low += 1
+        }
+    }
+    let out = ""
+    for i in 0..n {
+        // A `\r\n` in the text, pasted for example, is one line ending.
+        let own = i + 1 < n && !copied[i] && lines[i].ends_with("\r")
+        out.push(if own { lines[i][0..lines[i].len() - 1].clone() } else { lines[i].clone() })
+        out.push(ends[i])
+    }
+    out
+}
+
+priv const MARK: str = "\u{FEFF}"
+
+priv fn some_text(mut t: std.Tape, most: u64) -> str {
+    let parts: [str] = ["\n", "\r\n", "\n", "\r\n", "\r", "a", "a", "b", "é", "🚀"]
+    let out = ""
+    for _ in 0..t.pick(most + 1) { out.push(parts[t.pick(parts.len)]) }
+    out
+}
+
+/// `text` with a piece of it replaced.
+priv fn edited(mut t: std.Tape, text: str) -> str {
+    let from = text.floor_char_boundary(t.pick(text.len() + 1))
+    let to = text.floor_char_boundary(from + t.pick(std.num.min(text.len() - from, 6) + 1))
+    "${text[0..from]}${some_text(mut t, 3)}${text[std.num.max(from, to)..text.len()]}"
+}
+
+test "reads, saves and outside changes in any order lose nothing" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Host, std.os.Libc, AttributeSys } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = folder_rules.resolve_root(dir.path())?
+        let s = State.new()
+        defer State.free(move s)
+        let path = "$root/a.txt"
+        // What is on the disk, and every version the app was told with the bytes it stood for.
+        let disk: Option<str> = .None
+        let known: Vec<(str, str)> = []
+        let text = ""
+        for _ in 0..120 {
+            match t.pick(8) {
+                0 => {
+                    let d = "${if t.pick(3) == 0 { MARK } else { "" }}${some_text(mut t, 12)}"
+                    put(path, d)?
+                    disk = .Some(d)
+                }
+                1 => { if t.pick(4) == 0 { let _ = try std.sys.Fs.remove(path); disk = .None } }
+                2 | 3 | 4 => {
+                    let got = read_at(s, root, path)
+                    let .Some(d) = disk else { assert got == "not_found"; continue }
+                    let marked = d.starts_with(MARK)
+                    let body = if marked { d[3..d.len()].clone() } else { d.clone() }
+                    text = field(got, "text")
+                    assert text == text_in(body)
+                    assert field(got, "encoding") == if marked { "utf-8-bom" } else { "utf-8" }
+                    assert field(got, "eol") == if common(body) == "\n" { "lf" } else { "crlf" }
+                    known.push((field(got, "version"), d.clone()))
+                }
+                _ => {
+                    if t.pick(4) > 0 { text = edited(mut t, text) }
+                    let more = ""
+                    let sure = true
+                    if known.len() > 0 && t.pick(4) > 0 {
+                        let (version, d) = known[if t.pick(4) > 0 { known.len() - 1 } else { t.pick(known.len()) }]
+                        more = ",\"version\":\"$version\""
+                        sure = disk == .Some(d.clone())
+                    }
+                    if t.pick(8) == 0 { more = "$more,\"overwrite\":true"; sure = true }
+                    let eol: Option<str> = match t.pick(6) { 0 => .Some("\n"), 1 => .Some("\r\n"), _ => .None }
+                    if eol is .Some(e) { more = "$more,\"eol\":\"${if e == "\n" { "lf" } else { "crlf" }}\"" }
+                    let bom: Option<bool> = match t.pick(8) { 0 => .Some(true), 1 => .Some(false), _ => .None }
+                    if bom is .Some(b) { more = "$more,\"encoding\":\"${if b { "utf-8-bom" } else { "utf-8" }}\"" }
+
+                    let got = write_at(s, root, path, text, more)
+                    if !sure {
+                        assert got == "conflict"
+                    } else {
+                        let had = disk is .Some(d) && d.starts_with(MARK)
+                        let body: Option<str> = if disk is .Some(d) { .Some(if had { d[3..d.len()].clone() } else { d.clone() }) } else { .None }
+                        let d = "${if bom ?? had { MARK } else { "" }}${wanted(body, text, eol)}"
+                        assert got.starts_with("{")
+                        assert field(got, "version") == scan(d).version()
+                        known.push((field(got, "version"), d.clone()))
+                        disk = .Some(d)
+                    }
+                    assert count(root)? == if disk.is_some() { 1 } else { 0 }
+                }
+            }
+            if disk is .Some(d) { assert bytes_in(path) == d }
+        }
+    }
+}

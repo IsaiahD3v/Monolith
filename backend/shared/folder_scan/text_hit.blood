@@ -1,0 +1,21 @@
+/// One place that was found: its line, its column and a preview.
+namespace folder_scan
+
+/// How much of a line a result shows, in bytes.
+priv const PREVIEW: u64 = 240
+
+@derive(std.Json) pub struct TextHit { pub path: str, pub rel: str, pub line: u64, pub column: u64, pub length: u64, pub preview: str, pub preview_column: u64 }
+
+priv fn hit(b: [u8], line_at: u64, lo: u64, hi: u64, line: u64, path: str, rel: str) -> TextHit {
+    let end = text_helpers.line_end(b, line_at)
+    // Without the indent; and in a long line, only the part around the match.
+    let from = line_at
+    while from < lo && (b[from] == ' ' || b[from] == '\t') { from += 1 }
+    if hi - from > PREVIEW && lo - from > 40 { from = text_helpers.char_start(b, lo - 40) }
+    let to = if end - from > PREVIEW { text_helpers.char_start(b, from + PREVIEW) } else { end }
+    TextHit {
+        path: path.clone(), rel: rel.clone(), line,
+        column: text_helpers.utf16_len(b[line_at..lo]) + 1, length: text_helpers.utf16_len(b[lo..hi]),
+        preview: std.text.from_utf8_lossy(b[from..to]), preview_column: text_helpers.utf16_len(b[from..lo]) + 1,
+    }
+}

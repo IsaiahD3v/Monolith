@@ -1,0 +1,65 @@
+/// One pass over a file's bytes: its version, its line endings and whether it has a byte order mark.
+namespace files
+
+priv const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF]
+
+/// What one pass over a file's bytes tells. Feed it the file in pieces of any size, in order.
+struct Scan {
+    hash: std.hash.Blake3
+    size: u64 = 0
+    lines: u64 = 0
+    /// Lines that end in CRLF.
+    crlf: u64 = 0
+    /// The first bytes so far are those of a byte order mark.
+    marked: bool = true
+    /// `\r`s right before this point, 2 at most.
+    returns: u64 = 0
+    /// A line ending in `\r\r\n` was seen.
+    odd: bool = false
+}
+
+pub fn Scan.new() -> Scan { Scan { hash: std.hash.Blake3.new() } }
+
+pub fn Scan.push(mut s: Scan, d: [u8]) {
+    s.hash.update(d)
+    for i in s.size..3 {
+        if i - s.size < d.len && d[i - s.size] != BOM[i] { s.marked = false }
+    }
+    let at: u64 = 0
+    while at < d.len {
+        let nl = std.bytes.find_byte(d, at, d.len, '\n')
+        let end = if nl < d.len { nl } else { d.len }
+        // `\r`s at the end of this stretch, together with those that ended the piece before.
+        let back = end
+        while back > at && end - back < 2 && d[back - 1] == '\r' { back -= 1 }
+        let returns = std.num.min(end - back + (if back == at { s.returns } else { 0 }), 2)
+        if nl == d.len {
+            s.returns = returns
+            break
+        }
+        s.lines += 1
+        if returns > 0 { s.crlf += 1 }
+        if returns > 1 { s.odd = true }
+        s.returns = 0
+        at = nl + 1
+    }
+    s.size += d.len
+}
+
+/// `version` in the contract: 128 bits of BLAKE3 over the file's bytes.
+pub fn Scan.version(s: Scan) -> str { std.enc.hex_str(s.hash.finish()[0..16]) }
+
+/// The file starts with a byte order mark.
+pub fn Scan.has_bom(s: Scan) -> bool { s.marked && s.size >= 3 }
+
+/// What most lines end in.
+pub fn Scan.is_crlf(s: Scan) -> bool { s.crlf * 2 > s.lines }
+
+/// Not every line ends the same way.
+pub fn Scan.is_mixed(s: Scan) -> bool { s.odd || (s.crlf > 0 && s.crlf < s.lines) }
+
+priv fn scan(d: [u8]) -> Scan {
+    let s = Scan.new()
+    s.push(d)
+    s
+}

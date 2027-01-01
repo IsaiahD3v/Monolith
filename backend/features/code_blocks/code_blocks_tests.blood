@@ -1,0 +1,29 @@
+/// Pairs of brackets in real code, and in code that isn't finished.
+namespace code_blocks
+
+priv fn pair(lexer: str, text: str, offset: u64) -> str {
+    match find_block(lexer, text, offset) { Block { start: .Some(a), end: .Some(b) } => "$a-$b", _ => "none" }
+}
+
+test "a bracket finds its partner from both ends" {
+    let code = "fn a() {\n  if (x[1]) { y }\n}\n"
+    assert pair("rust", code, 7) == "7-28"
+    assert pair("rust", code, 27) == "7-28"
+    assert pair("rust", code, 14) == "14-20"
+    assert pair("rust", code, 16) == "16-19"
+    assert pair("rust", code, 21) == "21-26"
+    assert pair("rust", code, 0) == "none"
+    assert pair("rust", code, 999) == "none"
+}
+
+test "brackets in strings and comments don't count, and letters are counted as the app does" {
+    assert pair("python", "f(\"😀)\", x) # )", 1) == "1-11"
+    assert pair("python", "# (\n(1)", 4) == "4-7"
+}
+
+test "one missing bracket doesn't spoil the others" {
+    assert pair("rust", "{ (a }", 0) == "0-6"
+    assert pair("rust", "{ (a }", 2) == "none"
+    assert pair("rust", "a ) { }", 4) == "4-7"
+    assert pair("rust", "{ never closed", 0) == "none"
+}

@@ -1,0 +1,27 @@
+/// Remembers which files were opened, because only those and the open folder may be changed.
+namespace files
+
+/// What the workers share. Make one per process.
+pub struct State {
+    /// Real paths `file.read` has read. These may be written even when they are outside the root.
+    priv opened: std.sync.Mutex<Set<str>>
+    /// Held while a file changes, so two requests never write at the same time.
+    priv changing: std.sync.Mutex<()>
+}
+
+pub fn State.new() -> State {
+    State { opened: std.sync.Mutex.new(Set.new<str>()), changing: std.sync.Mutex.new(()) }
+}
+
+pub fn State.free(move s: State) {
+    let State { opened, changing } = move s
+    let _ = std.sync.Mutex.into_inner(move opened)
+    std.sync.Mutex.into_inner(move changing)
+}
+
+/// `real` must be inside the root, or a file that was read before.
+priv fn allow(root: Option<str>, real: str, state: State) fails { messages.Fail } {
+    if root is .Some(r) && folder_rules.within(r, real) && real != r { return }
+    if (state.opened.with { mut set => set.contains(real) }) { return }
+    fail messages.Fail.outside_root("$real: outside the open folder")
+}

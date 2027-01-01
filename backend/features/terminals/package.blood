@@ -1,0 +1,13 @@
+/// Every program in a terminal: shells, runs and coding agents. All of them live in one loop on one thread.
+Package {
+    name: "terminals"
+    caps: [.Clock, .Env, .Fs, .Process]
+    // No C of our own: only the tests provide `std.os.Libc`.
+    ffi: Ffi {}
+    test_caps: [.Scheduler]
+    deps: [
+        Dep { name: "messages", caps: [] }
+        Dep { name: "shell_environment", caps: [.Clock, .Env, .Fs, .Process], allow_ffi: true }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+    ]
+}

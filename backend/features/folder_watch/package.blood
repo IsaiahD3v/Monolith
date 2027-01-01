@@ -1,0 +1,13 @@
+/// Tells the app when something in the open folder changes.
+Package {
+    name: "folder_watch"
+    caps: [.Clock, .Env, .Fs]
+    // No C of our own: only the tests provide `std.os.Libc`.
+    ffi: Ffi {}
+    test_caps: [.Process, .Scheduler]
+    deps: [
+        Dep { name: "messages", caps: [] }
+        Dep { name: "folder_rules", caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
+    ]
+}

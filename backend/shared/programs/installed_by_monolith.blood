@@ -1,0 +1,19 @@
+/// Finds a program that Monolith installed but that isn't on the PATH yet.
+namespace programs
+
+/// Where Homebrew keeps `program` of the formula that `get` installs, linked into the PATH or not.
+pub fn kept(program: str, env: [(str, str)], get: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(formula) = formula_of(get) else { return .None }
+    let name = text_helpers.base_name(formula)
+    for base in [text_helpers.env_value(env, "HOMEBREW_PREFIX"), "/opt/homebrew", "/usr/local"] {
+        let at = "$base/opt/$name/bin/$program"
+        if base.starts_with("/") && is_program(at) { return .Some(at) }
+    }
+    .None
+}
+
+/// "go" for "brew install go", "oven-sh/bun/bun" for one from another place than Homebrew itself.
+pub fn formula_of(get: str) -> Option<str> {
+    let head = "brew install "
+    if get.starts_with(head) { .Some(get[head.len()..get.len()].clone()) } else { .None }
+}

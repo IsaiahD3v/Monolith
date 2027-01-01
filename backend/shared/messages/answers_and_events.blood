@@ -1,0 +1,58 @@
+/// Builds the lines that go to the app: answers, failures and events, each one JSON object.
+namespace messages
+
+/// Appends one finished answer line, without `\n`. `result_json` must be valid JSON on one line.
+/// Allocates nothing when `line` has the room.
+pub fn push_ok(mut line: str, id: u64, result_json: str) {
+    line.push("{\"id\":")
+    std.text.push_u64(mut line, id)
+    line.push(",\"result\":")
+    line.push(result_json)
+    line.push("}")
+}
+
+pub fn ok_line(id: u64, result_json: str) -> str {
+    let line = ""
+    push_ok(mut line, id, result_json)
+    line
+}
+
+/// Appends an event line up to its params. Append those (a JSON object), then `}`.
+/// `name` must need no escaping, as is true of the names in the contract.
+pub fn push_event_start(mut line: str, name: str) {
+    line.push("{\"event\":\"")
+    line.push(name)
+    line.push("\",\"params\":")
+}
+
+pub fn err_line(id: Option<u64>, f: Fail) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"id\":")
+    match id {
+        .Some(n) => out.push_u64(n)
+        .None => out.push_str("null")
+    }
+    out.push_str(",\"error\":{\"code\":")
+    std.json.push_str(mut out, f.code)
+    out.push_str(",\"message\":")
+    std.json.push_str(mut out, f.message)
+    out.push_str("}}")
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// One event line. `params_json` must be valid JSON on one line.
+pub fn event_line(name: str, params_json: str) -> str {
+    let line = ""
+    push_event_start(mut line, name)
+    line.push(params_json)
+    line.push("}")
+    line
+}
+
+/// `s` as a JSON string literal, with its quotes. To build a big answer without copies, call
+/// `std.json.push_str(mut bytes, s)` on a `std.bytes.Bytes` instead.
+pub fn quote(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 2)
+    std.json.push_str(mut out, s)
+    std.bytes.Bytes.into_str_lossy(move out)
+}

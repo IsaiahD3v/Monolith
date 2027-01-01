@@ -1,0 +1,45 @@
+/// Answers `symbol.find`: where a name is likely defined. No parsing: a text search for the name, and a look at
+/// the line around each place it is in.
+namespace definitions
+
+/// When `stop` gets set it answers at once with what it has.
+pub fn find(params_json: str, root: Option<str>, env: Vec<(str, str)>, changed: folder_scan.Changed, stop: std.sync.WaitFlag) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { messages.Fail } {
+    let dir = folder_scan.opened(root)?
+    let p = messages.decode<SymbolParams>(params_json)?
+    std.json.encode<Symbols>(find_symbols(dir, p, env, changed, stop) catch { regex.Refused { .. } => Symbols { symbols: [], indexed: false } })
+}
+
+@derive(std.Json) priv struct SymbolParams { name: str, path: Option<str>, limit: Option<u64> }
+@derive(std.Json) priv struct Symbol { name: str, kind: str, path: str, rel: str, line: u64, column: u64 }
+@derive(std.Json) priv struct Symbols { symbols: Vec<Symbol>, indexed: bool }
+
+priv fn find_symbols(root: str, p: SymbolParams, env: [(str, str)], changed: folder_scan.Changed, stop: std.sync.WaitFlag) -> Symbols needs { std.sys.Fs, std.tasks.Tasks } fails { regex.Refused } {
+    let out = Symbols { symbols: [], indexed: false }
+    if p.name.is_empty() || p.name.len() > 200 { return out }
+    let here = p.path ?? ""
+    let q = folder_scan.Query {
+        pattern: regex.Matcher.from_parsed(regex.parse_runtime(text_helpers.escaped(p.name))?, regex.CompileOptions { budget: .Runtime })?,
+        whole: true, must: Option.None, needed: [[p.name.clone()]], limit: 1000, one_each: false, defined_near: Option.Some(here.clone()),
+    }
+    let found = folder_scan.scan(root, q, env, changed, stop)
+    out.indexed = found.indexed
+    let family = languages.family_of(languages.language_id(here, ""))
+    let folder = text_helpers.parent(here)
+    // Same language first, then the same file, then the same folder, then anything before variables.
+    let ranked: Vec<(u64, u64)> = []
+    for i in 0..found.matches.len() {
+        let m = found.matches[i]
+        let far: u64 = 0
+        if languages.family_of(languages.language_id(m.hit.rel, "")) != family { far += 8 }
+        if m.hit.path != here { far += 4 }
+        if text_helpers.parent(m.hit.path) != folder { far += 2 }
+        if m.kind == "variable" { far += 1 }
+        ranked.push((far, i))
+    }
+    ranked.sort()
+    for (_, i) in ranked.view_of()[0..std.num.min(ranked.len(), p.limit ?? 50)] {
+        let m = found.matches[i]
+        out.symbols.push(Symbol { name: p.name.clone(), kind: m.kind.clone(), path: m.hit.path.clone(), rel: m.hit.rel.clone(), line: m.hit.line, column: m.hit.column })
+    }
+    out
+}

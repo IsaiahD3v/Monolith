@@ -1,0 +1,42 @@
+/// Answers `git.branches` and `git.switch`.
+namespace source_control
+
+/// `remote`: only the server has it so far. Switching to it makes one of the same name here.
+@derive(std.Json, Eq, Show) priv struct Branch { name: str, current: bool, remote: bool }
+@derive(std.Json) priv struct Branches { branches: Vec<Branch> }
+@derive(std.Json) priv struct SwitchTo { name: str, create: bool }
+
+/// The ones used last come first.
+priv fn branches(g: Git) -> Branches needs { std.sys.Process } fails { messages.Fail } {
+    let said = g.look(["for-each-ref", "--sort=-committerdate", "--count=500", "--format=%(HEAD)%(refname)", "refs/heads", "refs/remotes"])?
+    let out: Vec<Branch> = []
+    let known = " "
+    for line in said.split("\n") {
+        let head = "refs/heads/"
+        if line.len() < 2 || !line[1..line.len()].starts_with(head) { continue }
+        let name = line[1 + head.len()..line.len()].clone()
+        known.push("$name ")
+        out.push(Branch { name, current: line.starts_with("*"), remote: false })
+    }
+    for line in said.split("\n") {
+        let head = "refs/remotes/"
+        if line.len() < 2 || !line[1..line.len()].starts_with(head) { continue }
+        let full = line[1 + head.len()..line.len()]
+        let name = after_slash(full)
+        if name.is_empty() || name == "HEAD" || known.contains(" $name ") { continue }
+        known.push("$name ")
+        out.push(Branch { name, current: false, remote: true })
+    }
+    Branches { branches: out }
+}
+
+priv fn after_slash(s: str) -> str {
+    let b: [u8] = s
+    let at = std.num.min(b.find_byte(0, b.len(), '/') + 1, b.len())
+    s[at..s.len()].clone()
+}
+
+priv fn switch_to(g: Git, p: SwitchTo) needs { std.sys.Process } fails { messages.Fail } {
+    if p.name.is_empty() || is_option(p.name) { fail messages.Fail.bad_request("A branch can't be called that") }
+    if p.create { let _ = g.change(["switch", "--create", p.name.clone()], "")? } else { let _ = g.change(["switch", p.name.clone()], "")? }
+}

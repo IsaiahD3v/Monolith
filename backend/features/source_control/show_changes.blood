@@ -1,0 +1,44 @@
+/// Answers `git.diff`: what changed in one file, as Git's unified difference.
+namespace source_control
+
+/// `commit`: as that commit changed it. Without one: everything since the last commit.
+@derive(std.Json) priv struct DiffOf { path: str, from: Option<str>, state: str, commit: Option<str> }
+
+@derive(std.Json) priv struct Diff { text: str, truncated: bool }
+
+/// More than this nobody reads, and it would only fill the memory.
+priv const MOST_BYTES: u64 = 600_000
+
+/// Git's name for "no files at all", to compare with before the first commit.
+priv const NOTHING: str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+priv fn diff(g: Git, p: DiffOf) -> Diff needs { std.sys.Process } fails { messages.Fail } {
+    let args: Vec<str> = []
+    if p.commit is .Some(c) {
+        check_id(c)?
+        for a in ["show", "--format=", "--no-show-signature", "--diff-merges=first-parent"] { args.push(a.clone()) }
+    } else { args.push("diff") }
+    for a in ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", "--find-renames", "--ignore-submodules=dirty"] { args.push(a.clone()) }
+    let ok: u8 = 0
+    if p.commit is .Some(c) { args.push(c.clone()) }
+    else if p.state == "new" {
+        // Git may not know the file yet, so it is compared with nothing. Finding a difference is exit code 1.
+        for a in ["--no-index", "--", "/dev/null", "./${p.path}"] { args.push(a.clone()) }
+        ok = 1
+    } else { args.push((if g.look(["rev-parse", "--quiet", "--verify", "HEAD"], 1)?.is_empty() { NOTHING } else { "HEAD" }).clone()) }
+    if ok == 0 {
+        args.push("--")
+        if p.from is .Some(f) { args.push(f.clone()) }
+        args.push(p.path.clone())
+    }
+    let said = g.look(args, ok)?
+    if said.len() <= MOST_BYTES { return Diff { text: said, truncated: false } }
+    Diff { text: said[0..said.floor_char_boundary(MOST_BYTES)].clone(), truncated: true }
+}
+
+priv fn check_id(id: str) fails { messages.Fail } {
+    let b: [u8] = id
+    let fits = b.len >= 7 && b.len <= 64
+    for c in b { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { fits = false } }
+    if !fits { fail messages.Fail.bad_request("That is no commit") }
+}

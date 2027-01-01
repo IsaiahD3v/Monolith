@@ -1,0 +1,40 @@
+/// The command that installs what a file needs, for `lang.install`.
+namespace run_code
+
+/// How to get what is missing to run `path`, as one program in a terminal. Only for a click of the user.
+/// `command` is the table's own words, such as `brew install go`.
+pub fn plan_install(path: str, env: Vec<(str, str)>) -> RunPlan needs { std.sys.Fs } fails { messages.Fail } {
+    if !path.starts_with("/") || path.contains("\0") { fail messages.Fail.bad_request("The path must be absolute") }
+    let .Missing { tool, get } = way_of(path, programs.first_line_of(path), env) else { fail messages.Fail.bad_request("Nothing is missing to run this file") }
+    let home = text_helpers.env_value(env, "HOME")
+    let title = "Install $tool"
+    if get == languages.CLT { return RunPlan { argv: ["/usr/bin/xcode-select", "--install"], cwd: home, title, command: get.clone() } }
+    let .Some(formula) = programs.formula_of(get) else { fail messages.Fail.bad_request("Monolith can't install $tool") }
+    RunPlan { argv: ["/bin/bash", "-c", INSTALL, "monolith", formula], cwd: home, title, command: get.clone() }
+}
+
+/// Installs one Homebrew formula and takes its links off the PATH again. Homebrew keeps a link to every
+/// formula in its `opt` folder, and `kept` finds it there. One that was there before is left as it was.
+priv const INSTALL: str = r#"f=$1; name=${f##*/}
+find_brew() {
+  for b in "$HOMEBREW_PREFIX/bin/brew" "$(command -v brew)" /opt/homebrew/bin/brew /usr/local/bin/brew; do
+    if [ -x "$b" ]; then brew=$b; return 0; fi
+  done
+  return 1
+}
+if ! find_brew; then
+  echo "This needs Homebrew, which isn't installed. Its own installer comes first. It asks for your Mac's password."
+  echo
+  script=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh) || exit 1
+  /bin/bash -c "$script" || exit 1
+  find_brew || { echo "Homebrew still isn't there."; exit 1; }
+fi
+export HOMEBREW_NO_ENV_HINTS=1
+kept=$("$brew" --prefix)/opt/$name
+[ -e "$kept" ] && had=1
+"$brew" install "$f"
+if [ ! -e "$kept" ]; then echo; echo "$name could not be installed."; exit 1; fi
+if [ -z "$had" ]; then "$brew" unlink "$name" >/dev/null 2>&1; fi
+echo
+echo "$name is ready in Monolith. Your PATH is as it was."
+"#

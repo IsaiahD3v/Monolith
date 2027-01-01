@@ -1,0 +1,53 @@
+/// The command that runs a file, for `run.start`.
+namespace run_code
+
+/// What to start for a file. `argv[0]` is an absolute path. `command` is only for people to read.
+@derive(Eq, Show)
+priv struct RunPlan { pub argv: Vec<str>, pub cwd: str, pub title: str, pub command: str }
+
+/// The shell part around every `build` line. The folder is private (0700) and is removed when the
+/// program ends; Ctrl-C reaches the program but not this cleaning up. The status is the program's own.
+priv const BUILD_HEAD: str = r#"d=$(mktemp -d "${TMPDIR:-/tmp}/monolith-run.XXXXXXXX") || exit 1
+trap 'rm -rf "$d"' EXIT
+trap : INT QUIT
+trap 'exit 129' HUP
+trap 'exit 143' TERM
+"#
+
+/// How to run `path`. `env` is the user's own environment: its PATH decides which programs exist.
+pub fn plan_run(path: str, env: Vec<(str, str)>) -> RunPlan needs { std.sys.Fs } fails { messages.Fail } {
+    if !path.starts_with("/") || path.contains("\0") { fail messages.Fail.bad_request("The path must be absolute") }
+    let st = programs.file_stat(path) ?? { fail messages.Fail.not_found("The file isn't there any more") }
+    if st.kind is .Dir { fail messages.Fail.is_dir("A folder can't be run") }
+    let name = text_helpers.base_name(path)
+    let folder = text_helpers.parent(path)
+    match way_of(path, programs.first_line_of(path), env) {
+        .No => { fail messages.Fail.no_runner("Monolith doesn't know how to run this kind of file") },
+        .Missing { tool, get } => {
+            let hint = if get.is_empty() { "" } else { " Try: $get" }
+            fail messages.Fail.no_runner("This needs $tool, which isn't installed.$hint")
+        },
+        .Direct { words, cwd, shown, .. } => {
+            let argv = words.clone()
+            let own = cwd.is_empty()
+            if own { argv.push(path.clone()) }
+            let tool = argv[0].clone()
+            RunPlan { argv: beside(argv, tool, env), cwd: if own { folder } else { cwd.clone() }, title: printable(name), command: printable(shown) }
+        },
+        .Build { line, tool, also, shown, .. } => RunPlan {
+            argv: beside(["/bin/sh", "-c", std.text.concat(BUILD_HEAD, line), "monolith", path.clone(), tool.clone(), also.clone()], tool, env),
+            cwd: folder, title: printable(name), command: printable(shown),
+        },
+    }
+}
+
+/// `argv`, with the folder of a tool that isn't on the PATH added at its end, for this program only:
+/// `cargo` looks for `rustc` there.
+priv fn beside(move argv: Vec<str>, tool: str, env: [(str, str)]) -> Vec<str> {
+    let path = text_helpers.env_value(env, "PATH")
+    let folder = text_helpers.parent(tool)
+    if !tool.contains("/opt/") || path.split(":").contains(folder) { return argv }
+    let all: Vec<str> = ["/usr/bin/env", "PATH=$path:$folder"]
+    for a in argv { all.push(a.clone()) }
+    all
+}

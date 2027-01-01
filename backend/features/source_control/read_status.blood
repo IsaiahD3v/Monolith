@@ -1,0 +1,108 @@
+/// Answers `git.status`: the branch, how far it is from the server's, and every changed file.
+namespace source_control
+
+/// `state` is `new`, `changed`, `deleted`, `renamed` or `conflict`. Paths start at the top of the repository.
+@derive(std.Json, Eq, Show) pub struct ChangedFile { pub path: str, @std.Json(omit_empty) pub from: Option<str>, pub state: str }
+
+@derive(std.Json) struct Status {
+    /// Whether Git is there at all.
+    git: bool
+    /// The top of the repository. None: the folder isn't in one.
+    @std.Json(omit_empty) root: Option<str>
+    /// None: no branch, but one commit, was checked out.
+    @std.Json(omit_empty) branch: Option<str>
+    /// The last commit. None: there is none yet.
+    @std.Json(omit_empty) head: Option<str>
+    @std.Json(omit_empty) upstream: Option<str>
+    /// Whether there is a server to push to.
+    remote: bool
+    /// What the repository is called on GitHub, as "owner/name".
+    @std.Json(omit_empty) github: Option<str>
+    ahead: u64
+    behind: u64
+    /// A merge has begun and is waiting for a commit.
+    merging: bool
+    files: Vec<ChangedFile>
+    /// There are more files than are listed.
+    truncated: bool
+}
+
+priv const MOST_FILES: u64 = 5000
+
+pub fn Status.new(git: bool) -> Status {
+    Status { git, root: .None, branch: .None, head: .None, upstream: .None, remote: false, github: .None, ahead: 0, behind: 0, merging: false, files: [], truncated: false }
+}
+
+priv fn status(g: Git) -> Status needs { std.sys.Fs, std.sys.Process } fails { messages.Fail } {
+    let s = Status.new(true)
+    let g = repository(g) catch { messages.Fail { code, message } => { if code == "no_repo" { return s }; fail messages.Fail { code, message } } }
+    read_status(g.look(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=dirty"])?, mut s)
+    s.root = .Some(g.folder.clone())
+    let servers = g.look(["config", "--get-regexp", "^remote\\..*\\.url$"], 1)?
+    s.remote = s.upstream is .Some || !servers.trim().is_empty()
+    for line in servers.split("\n") {
+        let words = line.split(" ")
+        if words.len() < 2 || (s.github is .Some && words[0] != "remote.origin.url") { continue }
+        if github_name(words[1]) is .Some(name) { s.github = .Some(name) }
+    }
+    // Put together with a repository on the server, and nothing committed here yet.
+    if s.head is .None && s.upstream is .Some(up) { s.behind = number("+${g.look(["rev-list", "--count", "refs/remotes/$up"], 128)?.trim()}") }
+    let merge = g.look(["rev-parse", "--git-path", "MERGE_HEAD"])?.trim().clone()
+    s.merging = programs.file_stat(if merge.starts_with("/") { merge } else { "${g.folder}/$merge" }) is .Some
+    s
+}
+
+/// Git's own format: https://git-scm.com/docs/git-status#_porcelain_format_version_2, each entry ended by a zero.
+priv fn read_status(said: str, mut s: Status) {
+    let parts = said.split("\0")
+    let i: u64 = 0
+    while i < parts.len() {
+        let p = parts[i]
+        i += 1
+        if p.starts_with("# ") {
+            let words = p.split(" ")
+            if words.len() < 3 { continue }
+            match words[1] {
+                "branch.oid" => if words[2] != "(initial)" { s.head = .Some(words[2].clone()) }
+                "branch.head" => if words[2] != "(detached)" { s.branch = .Some(words[2].clone()) }
+                "branch.upstream" => s.upstream = .Some(words[2].clone())
+                "branch.ab" => if words.len() > 3 { s.ahead = number(words[2]); s.behind = number(words[3]) }
+                _ => {}
+            }
+            continue
+        }
+        // How many words come before the path, which can have spaces itself.
+        let skip: u64 = if p.starts_with("1 ") { 8 } else if p.starts_with("2 ") { 9 } else if p.starts_with("u ") { 10 } else if p.starts_with("? ") { 1 } else { continue }
+        let path = after_words(p, skip)
+        let from: Option<str> = .None
+        if skip == 9 && i < parts.len() { from = .Some(parts[i].clone()); i += 1 }
+        let b: [u8] = p
+        // How it stands in the index, and how in the folder.
+        let x: u8 = if b.len > 3 { b[2] } else { ' ' }
+        let y: u8 = if b.len > 3 { b[3] } else { ' ' }
+        let state = match skip {
+            1 => "new"
+            10 => "conflict"
+            9 => "renamed"
+            _ => if x == 'A' { if y == 'D' { continue }; "new" } else if x == 'D' || y == 'D' { "deleted" } else { "changed" }
+        }
+        // Taken out of Git and still there, or there again: two entries for one file.
+        if skip == 1 && s.files.len() > 0 {
+            let same: Option<u64> = .None
+            for k in 0..s.files.len() { if s.files[k].state == "deleted" && s.files[k].path == path { same = .Some(k); break } }
+            if same is .Some(k) { s.files[k].state = "changed"; continue }
+        }
+        if s.files.len() >= MOST_FILES { s.truncated = true; break }
+        s.files.push(ChangedFile { path, from, state })
+    }
+}
+
+priv fn number(signed: str) -> u64 { std.text.parse_u64(signed[1..signed.len()]) ?? 0 }
+
+/// What comes after `n` words.
+priv fn after_words(s: str, n: u64) -> str {
+    let b: [u8] = s
+    let at: u64 = 0
+    for _ in 0..n { at = std.num.min(b.find_byte(at, b.len(), ' ') + 1, b.len()) }
+    s[at..s.len()].clone()
+}

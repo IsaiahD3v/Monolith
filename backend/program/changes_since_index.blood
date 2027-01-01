@@ -1,0 +1,108 @@
+/// What changed in the open folder since its index was built.
+namespace program
+
+/// More changed files than this and the index counts as old.
+priv const MAX_CHANGED: u64 = 1000
+
+/// An index that got old is built again when somebody searches, but not more often than this.
+priv const REBUILD_NS: u64 = 30000000000
+
+/// What changed in the open folder since the last index build began, and the build that runs now.
+/// `turn` goes up whenever another folder is opened, so that late news about the old one is dropped.
+struct Changes {
+    turn: u64 = 0
+    all: bool = true
+    paths: Set<str>
+    building: bool = false
+    pid: u64 = 0
+    tried_at: u64 = 0
+    changed_at: u64 = 0
+    /// Nobody watches the folder, so no index may be trusted to be up to date.
+    unwatched: bool = false
+    // The same, since the running build began.
+    since_all: bool = false
+    since: Set<str>
+}
+
+pub fn Changes.new() -> Changes { Changes { paths: Set.new<str>(), since: Set.new<str>() } }
+
+/// Another folder, or none. Returns the process to stop, 0 for none.
+pub fn Changes.reset(mut c: Changes) -> u64 {
+    let pid = c.pid
+    let turn = c.turn + 1
+    c = Changes { turn, ..Changes.new() }
+    pid
+}
+
+/// A build for `turn` is about to start. False when it should not.
+pub fn Changes.begin(mut c: Changes, turn: u64, now: u64) -> bool {
+    if c.turn != turn || c.building || !c.all { return false }
+    c.building = true
+    c.tried_at = now
+    c.since_all = false
+    c.since = Set.new<str>()
+    true
+}
+
+/// The build runs as `pid`. False when the folder was closed meanwhile and the build must stop.
+pub fn Changes.runs_as(mut c: Changes, turn: u64, pid: u64) -> bool {
+    if c.turn != turn { return false }
+    c.pid = pid
+    true
+}
+
+pub fn Changes.end(mut c: Changes, turn: u64, good: bool) {
+    if c.turn != turn { return }
+    c.building = false
+    c.pid = 0
+    if good {
+        c.all = c.since_all || c.unwatched
+        c.paths = std.mem.replace(mut c.since, Set.new<str>())
+    }
+}
+
+/// The folder of `turn` can't be watched.
+pub fn Changes.not_watched(mut c: Changes, turn: u64) {
+    if c.turn == turn { c.unwatched = true; c.everything() }
+}
+
+pub fn Changes.everything(mut c: Changes) {
+    c.all = true
+    c.paths = Set.new<str>()
+    c.since_all = true
+    c.since = Set.new<str>()
+}
+
+pub fn Changes.note(mut c: Changes, path: str) {
+    if !c.all {
+        let _ = c.paths.insert(path.clone())
+        if c.paths.len() > MAX_CHANGED { c.all = true; c.paths = Set.new<str>() }
+    }
+    if c.building && !c.since_all {
+        let _ = c.since.insert(path.clone())
+        if c.since.len() > MAX_CHANGED { c.since_all = true; c.since = Set.new<str>() }
+    }
+}
+
+/// Reads one `fs.changed` line on its way to the app.
+pub fn Changes.note_line(mut c: Changes, line: str) {
+    try {
+        let b: [u8] = line
+        let p = std.json.Cursor.new(b).field("params")?
+        if p.bool_or("overflow", false)? { c.everything() }
+        let list = p.field("changes")?
+        while list.next_elem()? is .Some(x) { c.note(x.field("path")?.as_str()?) }
+    } catch { std.json.Bad { .. } => c.everything() }
+}
+
+pub fn Changes.wants_build(c: Changes, now: u64) -> bool {
+    c.turn > 0 && c.all && !c.building && now - c.tried_at > REBUILD_NS
+}
+
+fn Core.changed(c: Core) -> folder_scan.Changed {
+    c.index.with { mut x => {
+        let paths: Vec<str> = []
+        for p in x.paths.items_view() { paths.push(p.clone()) }
+        folder_scan.Changed { all: x.all, paths }
+    } }
+}

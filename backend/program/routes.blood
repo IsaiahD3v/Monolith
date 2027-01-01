@@ -1,0 +1,35 @@
+/// Step 2: which queue each method belongs to. Add a method here.
+namespace program
+
+/// The queues. Each has its own workers, so a slow one never holds up another.
+/// - `Changes`: one worker, so saves, renames and opening a folder happen in the order they came.
+/// - `Tools`: formatters and checkers, one at a time; they may take seconds and wait for the environment too.
+/// - `Git`: everything about source control, one at a time, because Git locks its own files.
+/// - `Account`: GitHub, one at a time. Signing in waits for the user, and a download can take an hour.
+/// - `Shell`: what needs the user's shell environment, which can take seconds to read at start.
+@derive(Copy, Eq, Show) priv enum Lane { Changes, Shell, Tools, Git, Account, Search, Reads }
+
+priv enum Route {
+    Queue { lane: Lane }
+    Hello
+    Shutdown
+    Term
+    Unknown
+}
+
+priv fn route(method: str) -> Route {
+    match method {
+        "core.hello" => .Hello
+        "core.shutdown" => .Shutdown
+        "workspace.open" | "workspace.close" | "file.write" | "file.create" | "file.mkdir" | "file.rename" => .Queue(.Changes)
+        "run.start" | "lang.install" | "agent.list" | "lang.detect" => .Queue(.Shell)
+        "check.file" | "format.text" => .Queue(.Tools)
+        "git.status" | "git.diff" | "git.log" | "git.show" | "git.branches" | "git.commit" | "git.undo" | "git.switch" | "git.sync"
+        | "git.discard" | "git.identity" | "git.init" | "git.install" | "git.connect" => .Queue(.Git)
+        "github.account" | "github.sign_in" | "github.sign_out" | "github.install" | "github.repos" | "github.branches" | "github.create" | "github.clone" => .Queue(.Account)
+        "search.files" | "search.text" | "symbol.find" | "complete.names" | "search.replace" => .Queue(.Search)
+        "tree.list" | "file.read" | "file.stat" | "lang.list" | "syntax.tokens" | "agent.status" | "check.brackets" | "code.block" | "github.cancel" => .Queue(.Reads)
+        "term.open" | "term.input" | "term.resize" | "term.ack" | "term.signal" | "term.close" | "term.list" => .Term
+        _ => .Unknown
+    }
+}

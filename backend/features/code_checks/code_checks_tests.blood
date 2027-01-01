@@ -1,0 +1,27 @@
+/// Brackets, and the messages of each tool.
+namespace code_checks
+
+priv fn marks(p: Vec<Problem>) -> str {
+    let out = ""
+    for x in p { out = "$out${x.line}:${x.column}+${x.length} ${x.severity} ${x.message}; " }
+    out
+}
+
+test "brackets: only the first mistake, none in strings and comments" {
+    assert marks(brackets("python", "a = \"(\" # [\nb = [1, (2)]\n")) == ""
+    assert marks(brackets("c", "f(a[1);\ng(2]);")) == "1:6+1 error This ) doesn't fit the [ in line 1; "
+    assert marks(brackets("rust", "é }\n")) == "1:3+1 error Nothing opens this }; "
+    assert marks(brackets("go", "func a() {\n  if x {\n")) == "2:8+1 error This { is never closed; "
+    assert marks(brackets("markdown", ":)\n")) == ""
+}
+
+test "messages of each tool land on the right place" {
+    assert marks(problems_of("chars", "a.py:2:3: F821 Undefined name `é`\na.py:1:8: F401 [*] `os` imported but unused\nFound 2 errors.", "/x/a.py", "import os\né = éa")) == "2:3+1 error Undefined name `é`; 1:8+2 warning `os` imported but unused; "
+    assert marks(problems_of("bytes", "<stdin>:1:4: error: bad\n<stdin>:1:4: note: see\n", "/x/a.c", "é ab")) == "1:3+2 error bad; "
+    assert marks(problems_of("bytes", "<stdin>:1:10: fatal error: 'n.h' file not found\n", "/x/a.c", "#include \"n.h\"")) == ""
+    assert marks(problems_of("line", "bash: line 9: unexpected end of file\n", "/x/a.sh", "if x\n  then y\n\n")) == "2:3+6 error unexpected end of file; "
+    assert marks(problems_of("line", "/bin/bash: line 1: oops\n", "/x/a.sh", "x")) == "1:1+1 error oops; "
+    assert marks(problems_of("php", "PHP Parse error:  bad in Standard input code on line 2\nParse error: bad in Standard input code on line 2\n", "/x/a.php", "<?php\n$$a;")) == "2:1+3 error bad; "
+    assert marks(problems_of("rust", "error: expected `;`\n --> <stdin>:1:6\n  |\n", "/x/a.rs", "let a")) == "1:5+1 error expected `;`; "
+    assert marks(problems_of("node", "[stdin]:1\n  foo bar\n      ^^^\n\nSyntaxError: Unexpected identifier 'bar'\n", "/x/a.js", "  foo bar")) == "1:7+3 error Unexpected identifier 'bar'; "
+}

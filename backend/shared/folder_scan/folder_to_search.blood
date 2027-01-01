@@ -1,0 +1,10 @@
+/// The open folder, and what changed in it since its index was built.
+namespace folder_scan
+
+/// What changed in the open folder since the last index build began. `all`: anything may have.
+pub struct Changed { pub all: bool, pub paths: Vec<str> }
+
+pub fn opened(root: Option<str>) -> str fails { messages.Fail } {
+    let .Some(r) = root else { fail messages.Fail.bad_request("No folder is open") }
+    if r == "/" { "" } else { r.clone() }
+}

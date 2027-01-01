@@ -1,0 +1,20 @@
+/// Changes a file without the editor, for replacing in the whole folder.
+namespace files
+
+/// Changes a file that is there: `edit` gets its bytes and says what they become, or nothing to leave the file as it
+/// is, untouched. Returns whether it was written.
+pub fn change(given: str, root: Option<str>, state: State, edit: |[u8]| -> Option<std.bytes.Bytes>) -> bool needs { std.sys.Fs, std.os.Libc, AttributeSys } fails { messages.Fail } {
+    let path = folder_rules.clean(given)?
+    let real = std.sys.Fs.resolve(path) catch { e => fail folder_rules.told(e.kind, path) }
+    allow(root, real, state)?
+    state.changing.with { mut _u => {
+        let old = bytes_at(real, path, MAX_READ)?
+        let .Some(bytes) = edit(old) else { return false }
+        if !writable(real) { fail messages.Fail.permission("$path: read-only") }
+        replace(real, path, bytes, .Some(scan(old).version())) catch {
+            std.sys.IoError { kind, .. } => fail folder_rules.told(kind, path)
+            _ => ?
+        }
+        true
+    } }
+}

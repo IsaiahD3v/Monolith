@@ -1,0 +1,26 @@
+/// Whether a project's Prettier settings contain code. Monolith never runs code from a project by itself.
+namespace format_code
+
+/// Prettier loads settings written in JavaScript, and plugins, from the project. That is running the project.
+priv fn runs_code(path: str) -> bool needs { std.sys.Fs } {
+    for ending in ["js", "cjs", "mjs", "ts", "cts", "mts"] {
+        if programs.find_up(path, ".prettierrc.$ending") is .Some || programs.find_up(path, "prettier.config.$ending") is .Some { return true }
+    }
+    for name in [".prettierrc", ".prettierrc.json", ".prettierrc.json5", ".prettierrc.yaml", ".prettierrc.yml", ".prettierrc.toml"] {
+        if programs.find_up(path, name) is .Some(folder) { if programs.small_file("$folder/$name").contains("plugins") { return true } }
+    }
+    // In package.json the settings may also be the name of a package.
+    let folder = text_helpers.parent(path)
+    while folder != "/" {
+        let text = programs.small_file("$folder/package.json").replace(" ", "")
+        if text.contains("\"prettier\":\"") && !text.contains("\"prettier\":\"^") && !text.contains("\"prettier\":\"~") {
+            for part in text.split("\"prettier\":\"").slice(1, text.split("\"prettier\":\"").len()) {
+                let first: u8 = if part.is_empty() { 0 } else { part.byte(0) }
+                if !(first >= '0' && first <= '9') && first != '^' && first != '~' && first != '*' && first != '>' && first != 'l' { return true }
+            }
+        }
+        if text.contains("\"prettier\":{") && text.contains("\"plugins\"") { return true }
+        folder = text_helpers.parent(folder)
+    }
+    false
+}

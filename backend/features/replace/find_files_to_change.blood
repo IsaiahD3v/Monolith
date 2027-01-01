@@ -1,0 +1,18 @@
+/// Which files have the text in them.
+namespace replace
+
+@derive(std.Json) pub struct ReplaceParams { pub query: str, pub replacement: str, pub case_sensitive: Option<bool>, pub dry_run: Option<bool> }
+
+/// Files with `p.query` in them, in the order of the walk. The index skips the ones without.
+pub fn files_with(p: ReplaceParams, root: Option<str>, env: Vec<(str, str)>, changed: folder_scan.Changed, stop: std.sync.WaitFlag) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { messages.Fail } {
+    let dir = folder_scan.opened(root)?
+    let q = folder_scan.query_of(folder_scan.TextParams { query: p.query.clone(), case_sensitive: p.case_sensitive, regex: .None, limit: .None }) catch { regex.Refused { why, .. } => fail messages.Fail.bad_request("This text can't be replaced: $why") }
+    q.limit = std.u64.MAX
+    q.one_each = true
+    let found = folder_scan.scan(dir, q, env, changed, stop)
+    // Half a replacement would be worse than none.
+    if found.truncated { fail messages.Fail.io("The search was stopped before it was done. Nothing was replaced.") }
+    let out: Vec<str> = []
+    for m in found.matches { out.push(m.hit.path.clone()) }
+    out
+}

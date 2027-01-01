@@ -1,0 +1,11 @@
+/// Git: what changed, what was committed, and sending it to a server. Uses the user's own `git`, and GitHub's own
+/// tool, `gh`, for the sign-in and the list of repositories.
+Package {
+    name: "source_control"
+    caps: [.Clock, .Fs, .Process]
+    deps: [
+        Dep { name: "messages", caps: [] }
+        Dep { name: "text_helpers", caps: [] }
+        Dep { name: "programs", caps: [.Fs, .Process] }
+    ]
+}

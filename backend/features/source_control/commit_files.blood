@@ -1,0 +1,64 @@
+/// Answers `git.commit`, `git.undo`, `git.discard` and `git.identity`.
+namespace source_control
+
+/// `paths`: only these files, whatever `git add` was used on before. Without any: all of them.
+@derive(std.Json) priv struct NewCommit { title: str, text: str, paths: Vec<str> }
+@derive(std.Json) priv struct Committed { id: str }
+/// `new` are files that Git may not know: it forgets them, and the app moves them to the Trash.
+@derive(std.Json) priv struct Discard { paths: Vec<str>, new: Vec<str> }
+@derive(std.Json) priv struct Identity { name: str, email: str }
+
+/// The user has to say who they are. Git would make something up from the name of the Mac.
+priv const ASK: str = "user.useConfigOnly=true"
+
+priv fn commit(g: Git, p: NewCommit) -> Committed needs { std.sys.Process } fails { messages.Fail } {
+    if p.title.trim().is_empty() { fail messages.Fail.bad_request("A commit needs a few words that say what changed") }
+    let message = if p.text.trim().is_empty() { p.title.trim().clone() } else { "${p.title.trim()}\n\n${p.text.trim()}" }
+    if message.contains("\0") { fail messages.Fail.bad_request("A commit can't be called that") }
+    if p.paths.is_empty() {
+        let _ = g.change(["add", "--all"], "")?
+        let _ = g.change(["-c", ASK, "commit", "--file=-"], message)?
+    } else {
+        let list = one_text(p.paths)?
+        // Unlike `git add`, it has nothing against a file that is gone from both the folder and the index.
+        let _ = g.change(["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], list)?
+        let _ = g.change(["-c", ASK, "commit", "--only", "--message=$message", "--pathspec-from-file=-", "--pathspec-file-nul"], list)?
+    }
+    Committed { id: g.look(["rev-parse", "HEAD"])?.trim().clone() }
+}
+
+/// Takes the last commit back. Its changes stay in the files.
+priv fn undo(g: Git, p: CommitId) needs { std.sys.Process } fails { messages.Fail } {
+    check_id(p.id)?
+    if g.look(["rev-parse", "HEAD"])?.trim() != p.id { fail messages.Fail.conflict("There is a newer commit by now.") }
+    if g.look(["rev-list", "--max-count=1", "HEAD", "--not", "--remotes"])?.trim().is_empty() { fail messages.Fail.conflict("It is on the server already, so it can't be taken back.") }
+    if g.look(["rev-parse", "--quiet", "--verify", "HEAD~1"], 1)?.trim().is_empty() {
+        let _ = g.change(["update-ref", "-d", "HEAD"], "")?
+    } else {
+        let _ = g.change(["reset", "--soft", "HEAD~1"], "")?
+    }
+}
+
+/// Brings files back to what they were in the last commit.
+priv fn discard(g: Git, p: Discard) needs { std.sys.Process } fails { messages.Fail } {
+    if !p.new.is_empty() { let _ = g.change(["rm", "--quiet", "--cached", "--force", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], one_text(p.new)?)? }
+    if !p.paths.is_empty() { let _ = g.change(["restore", "--source=HEAD", "--staged", "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"], one_text(p.paths)?)? }
+}
+
+/// Who the user is, for every repository of theirs.
+priv fn identify(g: Git, p: Identity) needs { std.sys.Process } fails { messages.Fail } {
+    let (name, email) = (p.name.trim(), p.email.trim())
+    if name.is_empty() || !email.contains("@") || is_option(name) || is_option(email) { fail messages.Fail.bad_request("Git needs a name and an email address") }
+    let _ = g.change(["config", "--global", "user.name", name.clone()], "")?
+    let _ = g.change(["config", "--global", "user.email", email.clone()], "")?
+}
+
+priv fn one_text(paths: [str]) -> str fails { messages.Fail } {
+    let out = ""
+    for p in paths {
+        if p.is_empty() || p.contains("\0") { fail messages.Fail.bad_request("That is no file") }
+        out.push(p)
+        out.push("\0")
+    }
+    out
+}

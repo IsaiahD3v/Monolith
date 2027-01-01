@@ -1,0 +1,8 @@
+/// Where the line that a place is in ends.
+namespace text_helpers
+
+/// The end of the line that `at` is in, before its `\n` or `\r\n`.
+pub fn line_end(b: [u8], at: u64) -> u64 {
+    let nl = b.find_byte(at, b.len(), '\n')
+    if nl > at && nl < b.len() && b[nl - 1] == '\r' { nl - 1 } else { nl }
+}

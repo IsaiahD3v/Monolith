@@ -1,0 +1,64 @@
+/// Answers `search.files`: names that match what was typed, the best first.
+namespace search
+
+@derive(std.Json) priv struct FilesParams { query: str, limit: Option<u64> }
+@derive(std.Json) priv struct FileHit { path: str, rel: str, score: i64, positions: Vec<u64> }
+@derive(std.Json) priv struct FileHits { items: Vec<FileHit>, truncated: bool }
+priv struct Scored { rel: str, score: i64 }
+
+priv fn search_files(root: str, query: str, limit: u64, env: [(str, str)], stop: std.sync.WaitFlag) -> FileHits needs { std.sys.Fs } {
+    let needle = query.replace(" ", "")
+    let mode = fuzzy.CaseMode.Smart
+    let fold = fuzzy.fold_of(mode, needle)
+    let m = fuzzy.Matcher.new(mode)
+    let found: Vec<Scored> = []
+    let w = search_index.walk_of(root, env)
+    let stopped = false
+    while search_index.next_file(mut w) is .Some(rel) {
+        stopped = stop.is_set()
+        if stopped { break }
+        if needle.is_empty() {
+            found.push(Scored { rel, score: 0 })
+            if found.len() > limit { break }
+            continue
+        }
+        let .Some(whole) = m.score_only_folded(needle, rel, fold) else { continue }
+        // A match inside the file's own name beats an equal one spread over its folders.
+        let own = m.score_only_folded(needle, text_helpers.base_name(rel), fold)
+        let score = if own is .Some(s) { std.num.max(whole, s + 30) } else { whole }
+        found.push(Scored { rel, score })
+    }
+    if !needle.is_empty() {
+        found.sort_by { (a: Scored, b: Scored) -> Ordering =>
+            if a.score != b.score { b.score.cmp(a.score) } else if a.rel.len() != b.rel.len() { a.rel.len().cmp(b.rel.len()) } else { std.text.cmp(a.rel, b.rel) }
+        }
+    }
+    let truncated = stopped || found.len() > limit
+    let items: Vec<FileHit> = []
+    for f in found.view_of()[0..std.num.min(limit, found.len())] {
+        items.push(FileHit { path: "$root/${f.rel}", rel: f.rel.clone(), score: f.score, positions: matched_at(mut m, needle, f.rel, fold) })
+    }
+    FileHits { items, truncated }
+}
+
+/// The matched characters of `rel` as UTF-16 indexes, from its file name when that matches by itself.
+priv fn matched_at(mut m: fuzzy.Matcher, needle: str, rel: str, fold: fuzzy.CaseFold) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if needle.is_empty() { return out }
+    let bytes: Vec<u64> = []
+    let own = text_helpers.base_name(rel)
+    let base: u64 = rel.len() - own.len()
+    if m.match_indices_folded_into(needle, own, fold, mut bytes) is .None {
+        base = 0
+        let _ = m.match_indices_folded_into(needle, rel, fold, mut bytes)
+    }
+    let b: [u8] = rel
+    for p in bytes {
+        let at = base + p
+        if b[at] >= 128 && b[at] < 192 { continue }
+        let unit = text_helpers.utf16_len(b[0..at])
+        out.push(unit)
+        if b[at] >= 240 { out.push(unit + 1) }
+    }
+    out
+}

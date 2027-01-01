@@ -1,0 +1,34 @@
+/// Answers `agent.status`: asks Claude Code itself whether it is signed in. Monolith never sees the account.
+namespace agents
+
+priv const MS: u64 = 1_000_000
+
+/// The result of `agent.status`: what Claude Code itself says about its sign-in. Nothing else of its answer
+/// is passed on. Empty when it isn't there or gives no clear answer in time.
+pub fn agent_status_json(env: [(str, str)]) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(claude) = find_agent(env, "claude") else { return "{}" }
+    let cmd = std.sys.command(claude)
+    for a in ["auth", "status", "--json"] { std.sys.arg(mut cmd, a) }
+    cmd.cwd = "/"
+    cmd.env = .Some(env.to_vec().map { e => "${e.0}=${e.1}" })
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stderr = .Null
+    options.detached = true
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => return "{}" }
+    let stop = std.sys.Clock.now() + STATUS_LIMIT_NS
+    let got = std.bytes.Bytes.new()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= stop || got.len() > 65536 { break }
+        let n = child.read_stdout_within(mut got, stop - now) catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { break }
+    }
+    std.sys.IoChild.abort(move child)
+    let said = std.text.from_utf8_lossy(got.view_of()).replace(" ", "")
+    if said.contains("\"loggedIn\":true") { "{\"signed_in\":true}" }
+    else if said.contains("\"loggedIn\":false") { "{\"signed_in\":false}" }
+    else { "{}" }
+}
+
+priv const STATUS_LIMIT_NS: u64 = 10000 * MS

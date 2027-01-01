@@ -1,0 +1,57 @@
+/// Answers `code.block`: from the bracket that was clicked to its partner.
+namespace code_blocks
+
+@derive(std.Json) priv struct Question { language: str, text: str, offset: u64 }
+
+/// UTF-16 offsets: the opening bracket, and the place after the closing one. Empty when there is no pair.
+@derive(std.Json, Eq, Show) priv struct Block { @std.Json(omit_empty) start: Option<u64>, @std.Json(omit_empty) end: Option<u64> }
+
+priv struct Open { byte: u8, at: u64 }
+
+pub fn block(params_json: str) -> str fails { messages.Fail } {
+    let p = messages.decode<Question>(params_json)?
+    if p.text.len() > messages.MAX_TEXT { fail messages.Fail.too_large("The text is too large to look through") }
+    std.json.encode(find_block(languages.lexer_of(p.language), p.text, p.offset))
+}
+
+/// Brackets in strings and comments don't count, as far as the lexer knows the language.
+priv fn find_block(lexer_name: str, text: str, offset: u64) -> Block {
+    let nothing = Block { start: .None, end: .None }
+    let lexer = syntax.start(lexer_name)
+    let spans: Vec<syntax.Span> = []
+    let open: Vec<Open> = []
+    let b: [u8] = text
+    let at: u64 = 0
+    let line16: u64 = 0
+    while at < b.len() {
+        let nl = b.find_byte(at, b.len(), '\n')
+        syntax.lex_line(mut lexer, text[at..nl], mut spans)
+        // Where `i` is, counted on from the last bracket.
+        let (seen, seen16) = (at, line16)
+        for s in spans {
+            if s.tone is .StringLit | .Comment { continue }
+            for i in at + s.start..std.num.min(at + s.end, nl) {
+                let c = b[i]
+                let opens = c == '(' || c == '[' || c == '{'
+                if !opens && c != ')' && c != ']' && c != '}' { continue }
+                seen16 += text_helpers.utf16_len(b[seen..i])
+                seen = i
+                if opens { open.push(Open { byte: c, at: seen16 }); continue }
+                // One that fits nothing is passed over, and so are open ones that were never closed.
+                let k = open.len()
+                while k > 0 && partner(open[k - 1].byte) != c { k -= 1 }
+                if k == 0 { if seen16 == offset { return nothing }; continue }
+                let from = open[k - 1].at
+                if from == offset || seen16 == offset { return Block { start: .Some(from), end: .Some(seen16 + 1) } }
+                open.truncate(k - 1)
+            }
+        }
+        line16 += text_helpers.utf16_len(b[at..nl]) + 1
+        // Nothing before the bracket could still change the answer.
+        if line16 > offset && !(open.len() > 0 && open[0].at <= offset) { return nothing }
+        at = nl + 1
+    }
+    nothing
+}
+
+priv fn partner(c: u8) -> u8 { if c == '(' { ')' } else if c == '[' { ']' } else { '}' } }

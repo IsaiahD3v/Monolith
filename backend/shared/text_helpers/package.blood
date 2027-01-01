@@ -1,0 +1,5 @@
+/// Small questions about text that several features ask. Pure code.
+Package {
+    name: "text_helpers"
+    caps: []
+}

@@ -1,0 +1,27 @@
+/// Finds a program on the user's PATH.
+namespace programs
+
+/// Where `program` is on the PATH of `env`. A name with a `/` is looked at as it stands.
+pub fn which(program: str, env: [(str, str)]) -> Option<str> needs { std.sys.Fs } {
+    if program.contains("/") { return if is_program(program) { .Some(program.clone()) } else { .None } }
+    for dir in text_helpers.env_value(env, "PATH").split(":") {
+        if !dir.starts_with("/") { continue }
+        let at = "$dir/$program"
+        if is_program(at) && !is_empty_java(at, env) { return .Some(at) }
+    }
+    .None
+}
+
+pub fn is_program(path: str) -> bool needs { std.sys.Fs } {
+    if file_stat(path) is .Some(st) { (st.kind is .File) && (st.mode & 0o111) != 0 } else { false }
+}
+
+/// macOS always has a `/usr/bin/java`; without a Java installed it only prints a complaint.
+priv fn is_empty_java(at: str, env: [(str, str)]) -> bool needs { std.sys.Fs } {
+    if at != "/usr/bin/java" || !is_program("/usr/libexec/java_home") { return false }
+    for base in ["", text_helpers.env_value(env, "HOME")] {
+        let found = std.sys.Fs.list("$base/Library/Java/JavaVirtualMachines") ?? []
+        if found.len() > 0 { return false }
+    }
+    true
+}

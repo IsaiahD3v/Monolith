@@ -1,0 +1,29 @@
+/// Answers `syntax.tokens`: the coloured parts of a text as one flat list of numbers.
+namespace syntax_colors
+
+pub fn tokens(params_json: str) -> str fails { messages.Fail } {
+    tokens_json(params_json) catch {
+        std.json.Bad { .. } => { fail messages.Fail.bad_request("The parameters of syntax.tokens are wrong") },
+        messages.Fail { code, message } => { fail messages.Fail { code, message } },
+    }
+}
+
+priv fn tokens_json(params_json: str) -> str fails { std.json.Bad, messages.Fail } {
+    let p = std.json.Cursor.new(params_json)
+    let language = p.field("language")?.as_str()?
+    let text = p.field("text")?.as_str()?
+    if text.len() > messages.MAX_TEXT { fail messages.Fail.too_large("The text is too large to colour") }
+    let out = std.bytes.Bytes.with_capacity(text.len() * 2 + 64)
+    out.push_byte('{')
+    if p.opt_field("tag")? is .Some(tag) {
+        out.push_str("\"tag\":")
+        out.push_bytes(tag.raw()?)
+        out.push_byte(',')
+    }
+    out.push_str("\"tokens\":[")
+    let lexer = ""
+    for l in languages.LANGUAGES { if l.id == language { lexer = l.lexer.clone() } }
+    push_tokens(lexer, text, mut out)
+    out.push_str("]}")
+    std.bytes.Bytes.into_str_lossy(move out)
+}

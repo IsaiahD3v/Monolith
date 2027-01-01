@@ -1,0 +1,12 @@
+/// The coding agents on this Mac. They run in terminals; this only finds them.
+Package {
+    name: "agents"
+    caps: [.Clock, .Env, .Fs, .Process]
+    // No C of our own: only the tests provide `std.os.Libc`.
+    ffi: Ffi {}
+    test_caps: [.Scheduler]
+    deps: [
+        Dep { name: "messages", caps: [] }
+        Dep { name: "shell_environment", caps: [.Clock, .Env, .Fs, .Process], allow_ffi: true }
+    ]
+}

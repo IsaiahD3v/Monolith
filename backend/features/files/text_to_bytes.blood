@@ -1,0 +1,79 @@
+/// Turns the app's text back into bytes, so that lines nobody edited stay as they were.
+namespace files
+
+/// The bytes to save. `like`: the bytes on disk, when their line endings are to be kept line by line.
+priv fn bytes_of(text: str, bom: bool, crlf: bool, like: Option<std.bytes.Bytes>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(text.len() + text.len() / 16 + 8)
+    if bom { out.push_bytes(BOM) }
+    match like {
+        .Some(old) => {
+            let d = old.view_of()
+            push_like(mut out, text, if d.starts_with(BOM) { d[3..] } else { d }, crlf)
+        }
+        .None => push_lines(mut out, text, crlf)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// `text` as bytes, keeping the line endings of `old`: the lines at the top and bottom that didn't
+/// change are copied byte for byte, and the lines between get the ending most lines have.
+priv fn push_like(mut out: std.bytes.Bytes, text: [u8], old: [u8], crlf: bool) {
+    // Unchanged lines at the top.
+    let t: u64 = 0
+    let o: u64 = 0
+    while true {
+        let t_nl = std.bytes.find_byte(text, t, text.len, '\n')
+        let o_nl = std.bytes.find_byte(old, o, old.len, '\n')
+        if t_nl == text.len || o_nl == old.len { break }
+        if text[t..t_nl] != old[o..line_end(old, o, o_nl)] { break }
+        t = t_nl + 1
+        o = o_nl + 1
+    }
+    // Unchanged lines at the bottom, starting with the part after the last `\n`.
+    let t_end = text.len
+    let o_end = old.len
+    let t_from = last_line(text, t, t_end)
+    let o_from = last_line(old, o, o_end)
+    if text[t_from..] == old[o_from..] {
+        t_end = t_from
+        o_end = o_from
+        while t_end > t && o_end > o {
+            t_from = last_line(text, t, t_end - 1)
+            o_from = last_line(old, o, o_end - 1)
+            if text[t_from..t_end - 1] != old[o_from..line_end(old, o_from, o_end - 1)] { break }
+            t_end = t_from
+            o_end = o_from
+        }
+    }
+    out.push_bytes(old[..o])
+    push_lines(mut out, text[t..t_end], crlf)
+    out.push_bytes(old[o_end..])
+}
+
+/// `text` with every line ending written as LF or CRLF.
+priv fn push_lines(mut out: std.bytes.Bytes, text: [u8], crlf: bool) {
+    let at: u64 = 0
+    while at < text.len {
+        let nl = std.bytes.find_byte(text, at, text.len, '\n')
+        if nl == text.len {
+            out.push_bytes(text[at..])
+            break
+        }
+        out.push_bytes(text[at..line_end(text, at, nl)])
+        out.push_str(if crlf { "\r\n" } else { "\n" })
+        at = nl + 1
+    }
+}
+
+/// Where the text of the line `d[from..nl]` ends: before a `\r` that belongs to its line ending.
+priv fn line_end(d: [u8], from: u64, nl: u64) -> u64 {
+    if nl > from && d[nl - 1] == '\r' { nl - 1 } else { nl }
+}
+
+/// The start of the last line in `d[from..to]`.
+priv fn last_line(d: [u8], from: u64, to: u64) -> u64 {
+    match std.bytes.rfind_byte(d[from..to], '\n') {
+        .Some(at) => from + at + 1
+        .None => from
+    }
+}

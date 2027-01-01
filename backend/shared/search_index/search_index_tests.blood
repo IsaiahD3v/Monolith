@@ -1,0 +1,97 @@
+/// The index never hides a file that has the text, whatever happened to it or to the file.
+namespace search_index
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(path, text)? }
+
+/// 2,100 files in three folders; every hundredth has `needle` in it. Old enough to be indexed.
+priv fn make_project(root: str) -> u64 needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Cancelled } {
+    for dir in ["a", "a.b", "c"] { std.sys.Fs.make_dir_all("$root/$dir")? }
+    for i in 0..2100 {
+        let dir = if i % 3 == 0 { "a" } else if i % 3 == 1 { "a.b" } else { "c" }
+        put("$root/$dir/f$i.txt", if i % 100 == 0 { "one Needle $i\n" } else { "two $i\n" })?
+    }
+    std.tasks.sleep(std.time.millis(2100))?
+    2100
+}
+
+/// The files that the index doesn't rule out.
+priv fn left(root: str, env: [(str, str)], text: str) -> Vec<str> needs { std.sys.Fs } {
+    let p = plan(root, env, [[text.clone()]]) ?? no_plan()
+    let out: Vec<str> = []
+    let w = walk_of(root, env)
+    while next_file(mut w) is .Some(rel) {
+        let stamp = p.stamp_to_skip(rel)
+        if stamp == 0 || stamp_of("$root/$rel") != stamp { out.push(rel) }
+    }
+    out
+}
+
+test "the order of the walk" {
+    assert in_order("a/z", "a.b/c") is .Less
+    assert in_order("a.b", "a/z") is .Greater
+    assert in_order("a/b", "a/b") is .Equal
+    assert in_order("a/b", "a/bc") is .Less
+}
+
+test "lists keep every file, short or as bits" {
+    for step in [1u64, 2, 7, 9, 300] {
+        let files: Vec<u16> = []
+        let i: u64 = 0
+        while i < GROUP { files.push(i.to_u16()); i += step }
+        let page = std.bytes.Bytes.new()
+        page.push_u16_le(4)
+        page.push_u16_le(0)
+        let list = std.bytes.Bytes.new()
+        push_list(files, mut list)
+        assert list.len() <= BITS
+        page.push_bytes(list.view_of())
+        page.put_u16_le(2, page.len().to_u16())
+        let have: Vec<u64> = std.Vec.filled(GROUP / 64, std.u64.MAX)
+        assert keep_listed(page.view_of(), 0, mut have)
+        for f in 0..GROUP { assert (have[f >> 6] >> (f & 63) & 1 == 1) == (f % step == 0) }
+    }
+}
+
+test "an index rules out files, never one that changed, and damage only costs speed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.join("project")?
+        let env: Vec<(str, str)> = [("HOME", t.join("home")?)]
+        let all = make_project(root)?
+        assert left(root, env, "needle").len() == all
+        assert build(root, env)
+        assert left(root, env, "needle").len() == 21
+        assert left(root, env, "NEEDLE 100").len() < 21
+        assert left(root, env, "ne").len() == all
+
+        put("$root/a.b/f1.txt", "two needle")?
+        put("$root/a.b/new.txt", "two needle")?
+        std.sys.Fs.remove("$root/c/f200.txt")?
+        let now = left(root, env, "needle")
+        assert now.len() == 22 && now.contains("a.b/f1.txt") && now.contains("a.b/new.txt")
+
+        let (_, place) = place_of(root, env) ?? { fail std.sys.io_of(2, "") }
+        assert (std.sys.Fs.stat("$place.idx")?.mode & 0o777) == 0o600
+        let good = std.sys.Fs.read("$place.idx")?
+        for i in 0..60 {
+            let bad = good.clone()
+            if i % 2 == 0 { bad[good.len() * i / 60] ^= 16 } else { bad.truncate(good.len() * i / 60) }
+            std.sys.Fs.write("$place.idx", bad)?
+            let found = left(root, env, "needle")
+            for rel in now { assert found.contains(rel) }
+        }
+        assert build(root, env)
+        assert left(root, env, "needle").len() == 22
+    }
+}
+
+test "a small project gets no index" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        put(t.join("a.txt")?, "a")?
+        assert build(t.path(), [("HOME", t.path().clone())])
+        assert std.sys.Fs.list(t.path())?.len() == 1
+    }
+}

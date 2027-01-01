@@ -1,0 +1,13 @@
+/// Whether this user may write a file.
+namespace files
+
+/// `access(2)`: may this be written?
+priv const W_OK: i32 = 2
+
+/// Whether this user may write the file or folder, by the system's own answer.
+priv fn writable(path: str) -> bool needs { std.os.Libc } {
+    // The path is absolute, so it doesn't matter which folder is asked.
+    let dir = std.os.DirFd.open_dir("/") catch { std.os.Errno { .. } => return true }
+    defer std.os.DirFd.close_quiet(move dir)
+    dir.access_bytes(path, W_OK)
+}

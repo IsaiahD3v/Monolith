@@ -1,0 +1,106 @@
+/// Answers `github.repos`, `github.branches`, `github.clone`, `github.create` and `git.connect`.
+namespace source_control
+
+/// `pushed` is GitHub's own time, such as "2027-01-01T10:00:00Z". `branch`: the main one.
+@derive(std.Json) priv struct Repository { name: str, private: bool, pushed: str, branch: str, about: str }
+@derive(std.Json) priv struct Repositories { repos: Vec<Repository>, more: bool }
+@derive(std.Json) priv struct RepositoryName { name: str }
+@derive(std.Json) priv struct BranchNames { branches: Vec<str> }
+/// `folder`: where the new folder goes.
+@derive(std.Json) priv struct Clone { name: str, branch: Option<str>, folder: str }
+@derive(std.Json) priv struct Cloned { path: str }
+@derive(std.Json) priv struct NewRepository { name: str, private: bool }
+
+priv const PAGE: u64 = 100
+/// Whoever has more than that types a name.
+priv const MOST_PAGES: u64 = 5
+priv const CLONE_LIMIT_NS: u64 = 3_600_000_000_000
+
+/// All that the user may see: their own, their organizations' and those they were invited to. The last used first.
+priv fn repositories(env: Vec<(str, str)>) -> Repositories needs { std.sys.Fs, std.sys.Process } fails { messages.Fail } {
+    let tool = gh(env)?
+    let repos: Vec<Repository> = []
+    for page in 1..MOST_PAGES + 1 {
+        let said = ask(tool, ["api", "user/repos?per_page=$PAGE&sort=pushed&page=$page", "--jq", ".[] | [.full_name, .private, .pushed_at, .default_branch, .description // \"\"] | @tsv"])?
+        let count: u64 = 0
+        for line in said.split("\n") {
+            let f = line.split("\t")
+            if f.len() < 5 || !is_repository(f[0]) { continue }
+            count += 1
+            repos.push(Repository { name: f[0].clone(), private: f[1] == "true", pushed: f[2].clone(), branch: f[3].clone(), about: f[4].clone() })
+        }
+        if count < PAGE { return Repositories { repos, more: false } }
+    }
+    Repositories { repos, more: true }
+}
+
+priv fn server_branches(env: Vec<(str, str)>, p: RepositoryName) -> BranchNames needs { std.sys.Fs, std.sys.Process } fails { messages.Fail } {
+    check_name(p.name)?
+    let out: Vec<str> = []
+    for name in ask(gh(env)?, ["api", "repos/${p.name}/branches?per_page=100", "--jq", ".[].name"])?.split("\n") { if !name.trim().is_empty() { out.push(name.trim().clone()) } }
+    BranchNames { branches: out }
+}
+
+/// Downloads a repository into a new folder in `folder`. One that was downloaded there before is only opened.
+priv fn clone_repository(g: Git, p: Clone) -> Cloned needs { std.sys.Fs, std.sys.Process } fails { messages.Fail } {
+    check_name(p.name)?
+    if !p.folder.starts_with("/") || p.folder.contains("\0") { fail messages.Fail.bad_request("The folder must be absolute") }
+    if p.branch is .Some(b) && (b.is_empty() || is_option(b)) { fail messages.Fail.bad_request("That is no branch") }
+    let short = text_helpers.base_name(p.name)
+    let path = "${if p.folder == "/" { "" } else { p.folder }}/$short"
+    if programs.file_stat(path) is .Some {
+        let there = Git { program: g.program.clone(), env: g.env.clone(), folder: path.clone(), calm: [] }
+        let address = there.look(["config", "--file", "$path/.git/config", "--get", "remote.origin.url"], 128) catch { messages.Fail { .. } => "" }
+        if github_name(address.trim()) is .Some(name) && name.lower() == p.name.lower() { return Cloned { path } }
+        fail messages.Fail.exists("There is already something called “$short” in that folder. Choose another one.")
+    }
+    let args = as_signed_in(g)
+    for a in ["clone", "--quiet"] { args.push(a.clone()) }
+    if p.branch is .Some(b) {
+        args.push("--branch")
+        args.push(b.clone())
+    }
+    for a in ["--", address_of(p.name), path.clone()] { args.push(a.clone()) }
+    let _ = g.change(args, "", CLONE_LIMIT_NS)?
+    Cloned { path }
+}
+
+/// Makes a repository on GitHub, still empty, and says what it is called there.
+priv fn create_repository(env: Vec<(str, str)>, p: NewRepository) -> RepositoryName needs { std.sys.Fs, std.sys.Process } fails { messages.Fail } {
+    if !is_word(p.name) { fail messages.Fail.bad_request("A repository’s name can have letters, digits, “-”, “_” and “.”") }
+    let said = ask(gh(env)?, ["repo", "create", p.name.clone(), if p.private { "--private" } else { "--public" }])?
+    for word in said.replace("\n", " ").split(" ") { if github_name(word) is .Some(name) { return RepositoryName { name } } }
+    fail messages.Fail.io("GitHub made the repository but didn’t say where. Look for it among the existing ones.")
+}
+
+/// Puts the open folder together with a repository on GitHub. Nothing is sent and no file changes: the next pull or
+/// push does that.
+priv fn connect(g: Git, p: RepositoryName) needs { std.sys.Fs, std.sys.Process } fails { messages.Fail } {
+    check_name(p.name)?
+    if !g.look(["config", "--get", "remote.origin.url"], 1)?.trim().is_empty() { fail messages.Fail.conflict("This folder has a server already.") }
+    let _ = g.change(["remote", "add", "origin", address_of(p.name)], "")?
+    let args = as_signed_in(g)
+    for a in ["fetch", "origin"] { args.push(a.clone()) }
+    let _ = g.change(args, "") catch { messages.Fail { code, message } => {
+        let _ = g.change(["remote", "remove", "origin"], "")?
+        fail messages.Fail { code, message }
+    } }
+    let branch = g.look(["symbolic-ref", "--quiet", "--short", "HEAD"], 1)?.trim().clone()
+    if branch.is_empty() { return }
+    if g.look(["rev-parse", "--quiet", "--verify", "HEAD"], 1)?.trim().is_empty() && !is_on_server(g, branch)? {
+        // Nothing was committed here, so the server says what the branch is called.
+        for name in ["main", "master"] { if is_on_server(g, name)? { branch = name.clone(); break } }
+        let _ = g.change(["symbolic-ref", "HEAD", "refs/heads/$branch"], "")?
+    }
+    if !is_on_server(g, branch)? { return }
+    let _ = g.change(["config", "branch.$branch.remote", "origin"], "")?
+    let _ = g.change(["config", "branch.$branch.merge", "refs/heads/$branch"], "")?
+}
+
+priv fn is_on_server(g: Git, branch: str) -> bool needs { std.sys.Process } fails { messages.Fail } {
+    !g.look(["rev-parse", "--quiet", "--verify", "refs/remotes/origin/$branch"], 1)?.trim().is_empty()
+}
+
+priv fn address_of(name: str) -> str { "https://github.com/$name.git" }
+
+priv fn check_name(name: str) fails { messages.Fail } { if !is_repository(name) { fail messages.Fail.bad_request("That is no repository on GitHub") } }

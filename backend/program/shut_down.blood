@@ -1,0 +1,19 @@
+/// Finishes the saves that were asked for and ends the terminals.
+namespace program
+
+/// Finishes the saves that were asked for and ends the terminals. Bounded, so that nothing can hang here.
+priv fn stop(c: Core, answer: Option<u64>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    c.host.send(.Shutdown)
+    source_control.end_sign_in(c.sign_in)
+    c.changes.close()
+    let _ = c.changes_done.wait_timeout(std.time.seconds(10))
+    c.set_folder(.None)
+    c.to_watch.close()
+    let _ = c.watch_done.wait_timeout(std.time.seconds(1))
+    // Reading the shell environment takes at most 5 s. Waiting for it leaves no stray shell behind.
+    let _ = c.env_ready.wait_timeout(std.time.seconds(6))
+    let _ = c.host_done.wait_timeout(std.time.seconds(5))
+    if answer is .Some(id) { c.send(messages.ok_line(id, "{}")) }
+    c.out.close()
+    let _ = c.out_done.wait_timeout(std.time.seconds(2))
+}

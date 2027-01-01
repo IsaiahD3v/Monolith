@@ -1,0 +1,64 @@
+/// Hands each `git.*` and `github.*` request to the file here that does the job. START HERE.
+namespace source_control
+
+@derive(std.Json) priv struct NoAnswer {}
+
+pub fn handle(method: str, params: str, root: Option<str>, env: Vec<(str, str)>) -> str needs { std.sys.Fs, std.sys.Process } fails { messages.Fail } {
+    let .Some(root) = root else { fail messages.Fail.bad_request("No folder is open") }
+    let .Some(program) = programs.tool_at("git", "", env) else {
+        if method == "git.status" { return std.json.encode(Status.new(false)) }
+        if method == "git.install" { return install(env)? }
+        fail messages.Fail.not_found("Git isn’t installed")
+    }
+    let g = Git { program, env: env.clone(), folder: root.clone(), calm: [] }
+    if method == "git.status" { return std.json.encode(status(g)?) }
+    if method == "git.init" {
+        // Git itself still says "master", and servers say "main". What the user has chosen comes first.
+        let chosen = g.look(["config", "--global", "--get", "init.defaultBranch"], 1)?.trim().clone()
+        let args: Vec<str> = if chosen.is_empty() { ["-c", "init.defaultBranch=main"] } else { [] }
+        args.push("init")
+        let _ = g.change(args, "")?
+        return "{}"
+    }
+    if method == "git.connect" && !(status(g)?.root is .Some) { let _ = g.change(["-c", "init.defaultBranch=main", "init"], "")? }
+    g = repository(g)?
+    match method {
+        "git.diff" => std.json.encode(diff(g, messages.decode<DiffOf>(params)?)?)
+        "git.log" => std.json.encode(commits(g, messages.decode<LogFrom>(params)?)?)
+        "git.show" => std.json.encode(files_of_commit(g, messages.decode<CommitId>(params)?)?)
+        "git.branches" => std.json.encode(branches(g)?)
+        "git.commit" => std.json.encode(commit(g, messages.decode<NewCommit>(params)?)?)
+        "git.undo" => { undo(g, messages.decode<CommitId>(params)?)?; "{}" }
+        "git.switch" => { switch_to(g, messages.decode<SwitchTo>(params)?)?; "{}" }
+        "git.sync" => { sync(g, messages.decode<Sync>(params)?)?; "{}" }
+        "git.discard" => { discard(g, messages.decode<Discard>(params)?)?; "{}" }
+        "git.connect" => { connect(g, messages.decode<RepositoryName>(params)?)?; "{}" }
+        "git.identity" => { identify(g, messages.decode<Identity>(params)?)?; "{}" }
+        m => fail messages.Fail.unknown_method(m)
+    }
+}
+
+/// The ones that talk to GitHub and may take long. They need no open folder. `out` takes the code to sign in with.
+pub fn handle_github(method: str, params: str, env: Vec<(str, str)>, s: SignIn, out: std.sync.Sink<str>) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { messages.Fail } {
+    match method {
+        "github.account" => std.json.encode(account(env)?)
+        "github.sign_in" => std.json.encode(sign_in(env, messages.decode<SignInNumber>(params)?.number, s, out)?)
+        "github.sign_out" => { sign_out(env, messages.decode<Login>(params)?)?; "{}" }
+        "github.install" => { install_gh(env)?; "{}" }
+        "github.repos" => std.json.encode(repositories(env)?)
+        "github.branches" => std.json.encode(server_branches(env, messages.decode<RepositoryName>(params)?)?)
+        "github.create" => std.json.encode(create_repository(env, messages.decode<NewRepository>(params)?)?)
+        "github.clone" => {
+            let .Some(program) = programs.tool_at("git", "", env) else { fail messages.Fail.not_found("Git isn’t installed") }
+            std.json.encode(clone_repository(Git { program, env: env.clone(), folder: "/", calm: [] }, messages.decode<Clone>(params)?)?)
+        }
+        m => fail messages.Fail.unknown_method(m)
+    }
+}
+
+/// Opens Apple's own offer to install its command line tools, which have Git in them.
+priv fn install(env: [(str, str)]) -> str needs { std.sys.Process } fails { messages.Fail } {
+    let _ = programs.run_tool(["/usr/bin/xcode-select", "--install"], "/", "", env)
+    "{}"
+}

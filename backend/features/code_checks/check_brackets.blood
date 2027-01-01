@@ -1,0 +1,53 @@
+/// Finds the first bracket without a partner.
+namespace code_checks
+
+priv struct Open { byte: u8, line: u64, column: u64 }
+
+/// Languages whose brackets always come in pairs outside strings and comments, and whose strings the lexer knows.
+priv const PAIRED: str = "python javascript typescript go rust c cpp c-header objc java csharp swift kotlin json css scss toml"
+
+/// Brackets without a partner. Takes well under a millisecond for an ordinary file, so it can follow the typing.
+priv fn brackets(language: str, text: str) -> Vec<Problem> {
+    let out: Vec<Problem> = []
+    if !text_helpers.has_word(PAIRED, language) { return out }
+    let lexer = syntax.start(languages.lexer_of(language))
+    let spans: Vec<syntax.Span> = []
+    let open: Vec<Open> = []
+    let b: [u8] = text
+    let at: u64 = 0
+    let line: u64 = 1
+    while at < b.len() {
+        let nl = b.find_byte(at, b.len(), '\n')
+        syntax.lex_line(mut lexer, text[at..nl], mut spans)
+        for s in spans {
+            if !(s.tone is .Punctuation) && !(s.tone is .Operator) && !(s.tone is .Plain) { continue }
+            for i in at + s.start..std.num.min(at + s.end, nl) {
+                let c = b[i]
+                if c == '(' || c == '[' || c == '{' {
+                    open.push(Open { byte: c, line, column: text_helpers.utf16_len(b[at..i]) + 1 })
+                } else if c == ')' || c == ']' || c == '}' {
+                    let fits = open.len() > 0 && partner(open[open.len() - 1].byte) == c
+                    if fits { let _ = open.pop() ?? Open { byte: c, line, column: 0 }; continue }
+                    // One mistake makes everything after it look wrong, so only the first is told.
+                    out.push(Problem { line, column: text_helpers.utf16_len(b[at..i]) + 1, length: 1, severity: "error", message: if open.is_empty() { "Nothing opens this ${name_of(c)}" } else { "This ${name_of(c)} doesn't fit the ${name_of(open[open.len() - 1].byte)} in line ${open[open.len() - 1].line}" } })
+                    return out
+                }
+            }
+        }
+        at = nl + 1
+        line += 1
+    }
+    if open.len() > 0 {
+        let o = open[open.len() - 1]
+        out.push(Problem { line: o.line, column: o.column, length: 1, severity: "error", message: "This ${name_of(o.byte)} is never closed" })
+    }
+    out
+}
+
+priv fn partner(c: u8) -> u8 { if c == '(' { ')' } else if c == '[' { ']' } else { '}' } }
+
+priv fn name_of(c: u8) -> str {
+    match c {
+        '(' => "(", ')' => ")", '[' => "[", ']' => "]", '{' => "{", _ => "}",
+    }
+}

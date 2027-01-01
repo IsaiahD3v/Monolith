@@ -1,0 +1,56 @@
+/// Turns a `term.*` request into a command for the loop.
+namespace terminals
+
+@derive(std.Json) priv struct OpenParams {
+    cols: u64,
+    rows: u64,
+    cwd: Option<str> = .None,
+    command: Option<Vec<str>> = .None,
+    title: Option<str> = .None,
+    kind: Option<str> = .None,
+}
+
+@derive(std.Json) priv struct InputParams { term_id: str, data: str }
+@derive(std.Json) priv struct ResizeParams { term_id: str, cols: u64, rows: u64 }
+@derive(std.Json) priv struct AckParams { term_id: str, bytes: u64 }
+@derive(std.Json) priv struct SignalParams { term_id: str, signal: str }
+@derive(std.Json) priv struct TermParams { term_id: str }
+
+/// The command for a `term.*` request. Give it to `Host.send`; the loop answers it.
+pub fn request(id: u64, method: str, params: str) -> Cmd fails { messages.Fail } {
+    match method {
+        "term.open" => {
+            let p = messages.decode<OpenParams>(params)?
+            let kind = p.kind ?? "shell"
+            if !(kind == "shell" || kind == "agent" || kind == "run") { fail messages.Fail.bad_request("no kind of terminal is called $kind") }
+            Cmd.Open { id, what: Open {
+                cols: p.cols, rows: p.rows, cwd: p.cwd ?? "", command: p.command ?? [], title: p.title ?? "", kind,
+            } }
+        }
+        "term.input" => {
+            let InputParams { term_id, data } = messages.decode<InputParams>(params)?
+            Cmd.Input { id, term_id, data }
+        }
+        "term.resize" => {
+            let p = messages.decode<ResizeParams>(params)?
+            Cmd.Resize { id, term_id: p.term_id.clone(), cols: p.cols, rows: p.rows }
+        }
+        "term.ack" => {
+            let p = messages.decode<AckParams>(params)?
+            Cmd.Ack { id, term_id: p.term_id.clone(), bytes: p.bytes }
+        }
+        "term.signal" => {
+            let p = messages.decode<SignalParams>(params)?
+            let signal: pty.Signal = match p.signal {
+                "int" => .Interrupt
+                "term" => .Terminate
+                "kill" => .Kill
+                _ => fail messages.Fail.bad_request("signal must be int, term or kill")
+            }
+            Cmd.Signal { id, term_id: p.term_id.clone(), signal }
+        }
+        "term.close" => Cmd.Close { id, term_id: messages.decode<TermParams>(params)?.term_id.clone() }
+        "term.list" => Cmd.List { id }
+        _ => fail messages.Fail.unknown_method(method)
+    }
+}

@@ -1,0 +1,112 @@
+/// Tells whether a line defines a name, and as what: a function, a class, a variable and so on.
+namespace languages
+
+/// Words that come right before the name they define, and its kind.
+priv const DEFINING: [(str, str); 38] = [
+    ("function", "function"), ("function*", "function"), ("fn", "function"), ("func", "function"), ("fun", "function"),
+    ("def", "function"), ("defp", "function"), ("defmacro", "function"), ("sub", "function"), ("macro_rules!", "function"),
+    ("#define", "constant"), ("const", "constant"), ("static", "constant"), ("final", "constant"),
+    ("let", "variable"), ("var", "variable"), ("val", "variable"), ("local", "variable"), ("mut", "variable"),
+    ("class", "class"), ("object", "class"), ("actor", "class"), ("@interface", "class"), ("@implementation", "class"),
+    ("struct", "type"), ("enum", "type"), ("union", "type"), ("type", "type"), ("typealias", "type"), ("record", "type"),
+    ("interface", "interface"), ("trait", "interface"), ("protocol", "interface"), ("service", "interface"),
+    ("module", "module"), ("namespace", "module"), ("mod", "module"), ("defmodule", "module"),
+]
+
+/// Words that make what follows a use, not a definition.
+priv const USING: str = "return new else throw throws await case yield typeof in of delete do goto import from not and or is as instanceof extends implements when"
+
+/// Words of prose and imports: a word such as `type` after them defines nothing.
+priv const PROSE: str = "a an the this for each of in is as with to by import {"
+
+/// Words that look like a function's name before a `(`.
+priv const CONTROL: str = "if for while switch catch return function with super sizeof elif match foreach using lock when"
+
+/// What may stand before a method's name in JavaScript and TypeScript.
+priv const MODIFIERS: str = "public private protected static async get set override abstract readonly declare accessor"
+
+/// Languages that write a return type before a function's name.
+priv const TYPED: str = "c cpp c-header objc java csharp dart"
+
+/// Languages without definitions to go to.
+priv const PLAIN: str = "text markdown json yaml toml config csv diff html xml css scss sql latex dockerfile"
+
+/// The kind of thing `line[lo..hi]` is defined as on this line, or nothing. `near`: the asking file,
+/// where names inside functions count as well. False hits are fine: these are only proposals.
+pub fn definition(line: str, lo: u64, hi: u64, language: str, near: bool) -> Option<str> {
+    if text_helpers.has_word(PLAIN, language) { return .None }
+    let b: [u8] = line
+    let name = line[lo..hi].clone()
+    let before = line[0..lo].trim().clone()
+    let after = line[hi..line.len()].trim().clone()
+    let family = family_of(language)
+    let c_like = family == "c"
+    if before.starts_with("//") || before.starts_with("*") || before.starts_with("/*") || before.starts_with("--") { return .None }
+    if before.starts_with("#") && !c_like { return .None }
+    for quote in ["\"", "'", "`"] { if before.split(quote).len() % 2 == 0 { return .None } }
+    let outer = lo == 0 || (b[0] != ' ' && b[0] != '\t')
+
+    // `Type.name`, `Type::name` and `<T> name` belong to the word before them.
+    let head = unqualified(before)
+    let own = last_word(head)
+    let words = head.split(" ")
+    for (word, kind) in DEFINING {
+        if own != word { continue }
+        if words.len() > 7 || words.any({ w => text_helpers.has_word(PROSE, w) }) { return .None }
+        let use_only = c_like && (word == "struct" || word == "enum" || word == "union" || word == "class")
+        if use_only && !(after.is_empty() || after.starts_with("{") || after.starts_with(":") || after.starts_with("final")) { return .None }
+        if (word == "const" || word == "static" || word == "final") && (c_like || language == "java" || language == "csharp") { break }
+        if (kind == "variable" || kind == "constant") && !outer && !near { return .None }
+        if word == "type" && family == "js" && !after.starts_with("=") && !after.starts_with("<") { return .None }
+        return .Some(if kind == "constant" && !outer { "variable" } else { kind.clone() })
+    }
+    // Go: `func (s *Server) Run(`.
+    if before.starts_with("func (") && before.ends_with(")") { return .Some("function") }
+    if c_like && (before == "}" || before.starts_with("typedef ")) && after == ";" { return .Some("type") }
+    let plain = head == before
+    for w in words { if !w.is_empty() && w != "*" && !text_helpers.has_word(MODIFIERS, w) { plain = false } }
+    // A field, or a constructor's parameter that makes one.
+    let typed = after.starts_with("=") || after.starts_with(":") || after.starts_with("?:") || after.starts_with("!:") || after.starts_with(";")
+    if family == "js" && plain && !before.is_empty() && typed { return .Some("variable") }
+    let calls = after.starts_with("(") || (after.starts_with("<") && after.contains(">("))
+    if calls && !text_helpers.has_word(CONTROL, name) {
+        let opens = after.ends_with("{")
+        if family == "js" || language == "php" {
+            if plain && (opens || (after.contains("): ") && after.ends_with(";"))) { return .Some("function") }
+        }
+        if text_helpers.has_word(TYPED, language) && !head.is_empty() && !text_helpers.has_word(USING, own) && !head.contains("=") && !head.contains("(") {
+            let last = std.bytes.of_str(head)[head.len() - 1]
+            let returns = text_helpers.is_name(last) || last == '*' || last == '&' || last == '>' || last == ']'
+            // A line that ends in `;` only declares, except in a header or an interface.
+            if returns && (opens || !after.ends_with(";") || language == "c-header" || language == "java") { return .Some("function") }
+        }
+        if language == "shell" && before.is_empty() && after.starts_with("()") { return .Some("function") }
+    }
+    let assigned = (after.starts_with("=") && !after.starts_with("==") && !after.starts_with("=>")) || after.starts_with(":=") || after.starts_with("<-")
+    if assigned && before.is_empty() && (outer || near) && family != "js" { return .Some("variable") }
+    .None
+}
+
+/// `before` without a trailing `Type.`, `Type::`, `self.` or `<T>`.
+priv fn unqualified(before: str) -> str {
+    let b: [u8] = before
+    let end = b.len()
+    while end > 0 && (b[end - 1] == '.' || (end > 1 && b[end - 1] == ':' && b[end - 2] == ':')) {
+        end -= 1
+        while end > 0 && (text_helpers.is_name(b[end - 1]) || b[end - 1] == '.' || b[end - 1] == ':' || b[end - 1] == '<' || b[end - 1] == '>') { end -= 1 }
+    }
+    while end > 0 && b[end - 1] == ' ' { end -= 1 }
+    if end > 1 && b[end - 1] == '>' {
+        let open = end
+        while open > 0 && b[open - 1] != '<' { open -= 1 }
+        if open > 1 && (b[open - 2] == ' ') { end = open - 1 }
+    }
+    before[0..end].trim().clone()
+}
+
+priv fn last_word(s: str) -> str {
+    let b: [u8] = s
+    let from = b.len()
+    while from > 0 && b[from - 1] != ' ' && b[from - 1] != '\t' { from -= 1 }
+    s[from..s.len()].clone()
+}

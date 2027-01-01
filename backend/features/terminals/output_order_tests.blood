@@ -1,0 +1,309 @@
+/// The terminal loop in every order of events up to a length, one `turn` at a time.
+///
+/// The code under test is the real loop with a real program (`sleep`) and a real poller. Only two
+/// things are ours: the clock, so that no test waits, and the descriptor the output comes from, a
+/// pipe in place of the terminal, so that each step is ours to choose.
+namespace terminals
+
+priv struct Nap { asked: Option<u64> = .None, events: u64 = 0 }
+
+priv shareable service Naps {
+    fn took(asked: Option<u64>, events: u64)
+    fn last() -> (Option<u64>, u64)
+}
+
+priv layer Naps.Live: Naps {
+    let state: std.sync.Shared<std.sync.Mutex<Nap>> = std.sync.Shared.new_mutex<Nap>(Nap {})
+    fn took(asked: Option<u64>, events: u64) {
+        std.sync.Shared.with_mutex<Nap, ()>(state, |mut n: Nap| { n = Nap { asked, events } })
+    }
+    fn last() -> (Option<u64>, u64) {
+        std.sync.Shared.with_mutex<Nap, (Option<u64>, u64)>(state, |mut n: Nap| -> (Option<u64>, u64) { (n.asked, n.events) })
+    }
+}
+
+priv layer Awake: std.sys.Poll needs { std.sys.Poll, Naps } {
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        let n = std.sys.Poll.wait(mut p, mut out, .Some(0))?
+        Naps.took(timeout_ns, n)
+        n
+    }
+    ..
+}
+
+@derive(Copy, Eq, Show) priv enum Step {
+    /// The loop goes round once.
+    Turn
+    /// Nothing happens until the loop wakes by itself.
+    Wait
+    /// The program writes a little, or as much as is taken from it.
+    Write, Flood
+    AckAll, AckHalf
+    Resize, Input
+    Close, Late
+    /// The program ends. After `Orphan`, another one still holds the terminal and may write.
+    Exit, Orphan
+}
+
+/// One terminal, and what the app knows about it.
+priv struct Bench {
+    s: State, out: std.sync.Sink<str>
+    /// The writing end of the pipe, -1 once closed.
+    pen: i32 = -1
+    ink: Vec<u8>
+    terminal: i32 = -1
+    wrote: u64 = 0, got: u64 = 0, acked: u64 = 0, seq: u64 = 0, exits: u64 = 0, answers: u64 = 0, asked: u64 = 0
+    closed: bool = false, ended: bool = false
+    path: str = ""
+}
+
+priv const ID: str = "t1"
+
+/// The output of every program here has the byte `ink[i % INK]` at place `i`, so that a lost,
+/// doubled or moved piece shows. There is one more event of it, to compare without a loop.
+priv const INK: u64 = 65521
+
+priv fn ink() -> Vec<u8> {
+    let d: Vec<u8> = std.Vec.with_capacity(INK + MAX_EVENT)
+    for i in 0..INK + MAX_EVENT { let at = i % INK; d.push(((at * 7 + at / 251) % 256).to_u8()) }
+    d
+}
+
+priv fn piece(b: Bench, at: u64, len: u64) -> [u8] { b.ink.view_of()[at % INK..at % INK + len] }
+priv fn wrong(b: Bench, what: str) needs { std.r#test.Asserts } { std.r#test.fail_msg("$what, after${b.path}") }
+
+/// Reads what the loop sent, and checks what must hold at all times.
+priv fn listen(mut b: Bench, w: Wire) needs { std.r#test.Asserts } {
+    while w.lines.try_recv() is .Ok(text) {
+        let line = std.json.decode<Line>(text) catch { _ => { wrong(b, "not a line: $text"); return } }
+        if line.id.is_some() { b.answers += 1; continue }
+        if b.exits > 0 { wrong(b, "an event after term.exit") }
+        let .Some(p) = line.params else { wrong(b, "no params"); return }
+        if line.event == .Some("term.exit") { b.exits += 1; continue }
+        let data = std.enc.base64_decode_vec(p.data ?? "", .Standard) catch { _ => [] }
+        b.seq += 1
+        if p.seq != .Some(b.seq) { wrong(b, "seq is not ${b.seq}") }
+        if data.is_empty() || data.len() > MAX_EVENT { wrong(b, "an event of ${data.len()} bytes") }
+        if b.closed { wrong(b, "output after term.close") }
+        if data.view_of() != piece(b, b.got, data.len()) { wrong(b, "other bytes than were written at ${b.got}") }
+        b.got += data.len()
+    }
+    if b.got - b.acked > PAUSE_ABOVE + READ_BUFFER { wrong(b, "${b.got - b.acked} bytes unacknowledged") }
+}
+
+/// What the test needs from the system.
+priv layer Bed = { std.os.Libc, pty.PtySys, std.sys.ProcSys, std.r#test.TrapChild, std.sys.SystemFs, std.sys.Clock.Test, Naps.Live, std.sys.Poll.Live, Awake }
+
+priv fn go(mut b: Bench, w: Wire) needs { std.os.Libc, pty.PtySys, std.sys.ProcSys, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
+    let _ = turn(mut b.s, w.host, b.out, w.spare)?
+    listen(mut b, w)
+}
+
+/// Goes round until the poller has nothing, then lets the time pass that the loop wants to sleep.
+/// False when it would sleep until something happens.
+priv fn wait(mut b: Bench, w: Wire) -> bool needs { std.os.Libc, pty.PtySys, std.sys.ProcSys, std.sys.Poll, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, Naps, std.r#test.Asserts } fails { std.sys.IoError } {
+    for _ in 0..40 {
+        go(mut b, w)?
+        let (asked, events) = Naps.last()
+        if events > 0 { continue }
+        if !b.s.live.is_empty_linear() && !b.s.live[0].out.is_empty() && (asked ?? std.u64.MAX) > BATCH_NS { wrong(b, "output is held back") }
+        let .Some(ns) = asked else { return false }
+        if ns == 0 { continue }
+        std.sys.Clock.Test.advance(std.time.nanos(ns))
+        go(mut b, w)?
+        return true
+    }
+    wrong(b, "the loop never rests")
+    false
+}
+
+priv fn write(mut b: Bench, bytes: u64) -> bool needs { std.os.Libc } {
+    if b.pen < 0 || b.s.live.is_empty_linear() { return false }
+    let n = std.os.Libc.write(b.pen, piece(b, b.wrote, bytes)) catch { std.os.Errno { .. } => 0 }
+    b.wrote += n.to_u64()
+    n > 0
+}
+
+/// The program's end, seen at once by whoever asks.
+priv fn end_program(mut b: Bench) needs { pty.PtySys } {
+    b.ended = true
+    if b.s.live.is_empty_linear() { return }
+    b.s.live[0].pty.signal(.Kill) catch { std.sys.IoError { .. } => () }
+    while b.s.live[0].pty.try_wait().is_none() {}
+}
+
+priv fn lift_pen(mut b: Bench) needs { std.os.Libc } {
+    if b.pen >= 0 { std.os.close_quiet(move std.os.from_raw(b.pen)) }
+    b.pen = -1
+}
+
+priv fn tell(mut b: Bench, w: Wire, move cmd: Cmd) { b.asked += 1; w.host.send(move cmd) }
+
+priv fn act(mut b: Bench, w: Wire, step: Step) needs { std.os.Libc, pty.PtySys, std.sys.ProcSys, std.sys.Poll, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, Naps, std.r#test.Asserts } fails { std.sys.IoError } {
+    b.path.push(" $step")
+    match step {
+        .Turn => go(mut b, w)?
+        .Wait => { let _ = wait(mut b, w)? }
+        .Write => { let _ = write(mut b, 10) }
+        .Flood => {
+            // Until the loop stops reading, which it must before the app owes it too much.
+            for _ in 0..40 {
+                if b.s.live.is_empty_linear() || b.s.live[0].paused { break }
+                let _ = write(mut b, 65536)
+                go(mut b, w)?
+            }
+            if b.pen >= 0 && !b.closed && !b.s.live.is_empty_linear() && !b.s.live[0].paused { wrong(b, "never paused") }
+            let _ = write(mut b, 65536)
+        }
+        .AckAll | .AckHalf => {
+            let n = b.got - b.acked
+            if step is .AckHalf { n /= 2 }
+            b.acked += n
+            tell(mut b, w, .Ack { id: 1, term_id: ID, bytes: n })
+        }
+        .Late => std.sys.Clock.Test.advance(std.time.millis(300))
+        .Resize => tell(mut b, w, .Resize { id: 1, term_id: ID, cols: 9, rows: 9 })
+        .Input => tell(mut b, w, .Input { id: 1, term_id: ID, data: "eA==" })
+        .Close => {
+            // The answer and the hang-up come at the next turn; what was sent before still counts.
+            go(mut b, w)?
+            tell(mut b, w, .Close { id: 1, term_id: ID })
+            go(mut b, w)?
+            b.closed = true
+            // On macOS a program can't finish exiting while its output is unread.
+            if !b.s.live.is_empty_linear() && b.s.live[0].paused { wrong(b, "closed, and no longer read") }
+        }
+        .Exit => { end_program(mut b); lift_pen(mut b) }
+        .Orphan => end_program(mut b)
+    }
+}
+
+/// From wherever the steps led: the app goes on acknowledging, the program ends, and then
+/// everything must have arrived, and the terminal must be gone.
+priv fn settle(mut b: Bench, w: Wire) needs { std.os.Libc, pty.PtySys, std.sys.ProcSys, std.sys.Poll, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, Naps, std.r#test.Asserts } fails { std.sys.IoError } {
+    b.path.push(" |")
+    for round in 0..200 {
+        if b.exits == 1 { break }
+        if b.got > b.acked { act(mut b, w, .AckAll)? }
+        let more = wait(mut b, w)?
+        // A closed program was hung up, and now dies in real time.
+        if b.closed && !b.ended && !b.s.live.is_empty_linear() {
+            for _ in 0..1_000_000 { if b.s.live[0].pty.try_wait().is_some() { b.ended = true; break } }
+            if !b.ended { wrong(b, "not hung up") }
+        }
+        if b.got > b.acked { continue }
+        if !b.ended && !b.closed {
+            if b.got != b.wrote { wrong(b, "${b.got} of ${b.wrote} bytes came") }
+            act(mut b, w, .Exit)?
+        } else if !more && b.exits == 0 {
+            wrong(b, "stuck")
+        }
+        if round == 199 { wrong(b, "no term.exit") }
+    }
+    for _ in 0..3 { let _ = wait(mut b, w)? }
+    if b.exits != 1 { wrong(b, "${b.exits} times term.exit") }
+    if !b.closed && b.got != b.wrote { wrong(b, "${b.got} of ${b.wrote} bytes came before term.exit") }
+    if b.answers != b.asked { wrong(b, "${b.answers} answers to ${b.asked} requests") }
+    if !b.s.live.is_empty_linear() { wrong(b, "still there") }
+}
+
+/// Opens a terminal and puts a pipe in the place of its output.
+priv fn set_up(mut b: Bench, w: Wire) needs { std.os.Libc, pty.PtySys, std.sys.ProcSys, std.r#test.TrapChild, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    w.host.send(.Env { env: [("PATH", "/usr/bin:/bin")] })
+    tell(mut b, w, .Open { id: 1, what: Open { cols: 80, rows: 24, cwd: "/", command: ["/bin/sleep", "1000"] } })
+    go(mut b, w)?
+    let fd = b.s.live[0].fd
+    // The terminal itself stays open: closing it would end the program.
+    b.terminal = std.os.Libc.fcntl(fd, 0, 100)?
+    std.sys.Poll.deregister(mut b.s.poller, fd)?
+    let ends = std.sys.PipePair { read: -1, write: -1 }
+    let _ = std.r#test.TrapChild.pipe(mut ends)?
+    b.pen = ends.write
+    let _ = std.r#test.TrapChild.dup2(ends.read, fd)?
+    std.os.close_quiet(move std.os.from_raw(ends.read))
+    std.os.fcntl_nonblocking(fd, true)?
+    std.os.fcntl_nonblocking(ends.write, true)?
+    b.s.live[0].watch = .Nothing
+    rewatch(mut b.s.poller, mut b.s.live[0])
+}
+
+/// Takes `steps` with a new terminal, then `settle`s.
+priv fn play(steps: [Step], ink: Vec<u8>) needs { std.os.Libc, pty.PtySys, std.sys.ProcSys, std.r#test.TrapChild, std.sys.Poll, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, Naps, std.r#test.Asserts } fails { std.sys.IoError } {
+    let w = Wire { host: Host.new()?, lines: std.sync.Channel.new(0), spare: std.sync.Channel.new(8) }
+    if w.host.poller.try_recv() is .Ok(poller) {
+        let b = Bench { s: new_state(move poller, w.spare), out: w.lines.sink(), ink: ink.clone() }
+        try {
+            set_up(mut b, w)?
+            for step in steps { act(mut b, w, step)? }
+            settle(mut b, w)?
+        } catch {
+            std.sys.IoError { path, .. } => wrong(b, "a failed call: $path")
+            std.os.Errno { code } => wrong(b, "a failed call: $code")
+        }
+        lift_pen(mut b)
+        if b.terminal >= 0 { std.os.close_quiet(move std.os.from_raw(b.terminal)) }
+        let Bench { s, out, .. } = move b
+        free_state(move s)
+        std.sync.Sink.release(move out)
+    }
+    let Wire { host, lines, spare } = move w
+    Host.release(move host)
+    std.sync.Channel.release(move lines)
+    std.sync.Channel.release(move spare)
+}
+
+priv const ALL: [Step; 12] = [.Turn, .Wait, .Write, .Flood, .AckAll, .AckHalf, .Resize, .Input, .Close, .Exit, .Orphan, .Late]
+
+/// Whether `steps` says something that a shorter list, or the same in another order, doesn't.
+priv fn is_new(steps: [Step]) -> bool {
+    let ended = false
+    let closed = false
+    for i in 0..steps.len() {
+        let x = steps[i]
+        if (ended && (x is .Exit | .Orphan)) || (closed && !(x is .Turn | .Wait | .Exit)) { return false }
+        ended = ended || x is .Exit | .Orphan
+        closed = closed || x is .Close
+        if i > 0 && x is .Wait && steps[i - 1] is .Turn { return false }
+    }
+    true
+}
+
+/// Plays `first` and then every list of `length` steps out of `next`. Answers how many there were.
+priv fn play_all(first: [Step], next: [Step], length: u64) -> u64 needs { std.os.Libc, pty.PtySys, std.sys.ProcSys, std.r#test.TrapChild, std.sys.Poll, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, Naps, std.r#test.Asserts } fails { std.sys.IoError } {
+    let total: u64 = 1
+    for _ in 0..length { total *= next.len() }
+    let played: u64 = 0
+    let ink = ink()
+    for n in 0..total {
+        let steps = first.to_vec()
+        let left = n
+        for _ in 0..length { steps.push(next[left % next.len()]); left /= next.len() }
+        if is_new(steps) { play(steps, ink)?; played += 1 }
+    }
+    played
+}
+
+test "every order of three steps: all output, in order, then one exit" {
+    provide { Bed } { assert play_all([], ALL, 3)? > 500 }
+}
+
+test "every order of three steps from a paused terminal" {
+    provide { Bed } { assert play_all([.Flood], [.Turn, .Wait, .Write, .Flood, .AckAll, .AckHalf, .Close, .Exit, .Orphan, .Late], 3)? > 400 }
+}
+
+test "long random orders" (seed: u64, mut t: std.Tape) {
+    provide { Bed } {
+        let ink = ink()
+        for _ in 0..40 {
+            let steps: Vec<Step> = []
+            while steps.len() < 25 {
+                // Ending early would leave little to see.
+                steps.push(ALL[t.pick(if steps.len() < 20 { 8 } else { ALL.len() })])
+                if !is_new(steps) { steps.truncate(steps.len() - 1) }
+            }
+            play(steps, ink)?
+        }
+    }
+}
+
+test "output that came in time is read even when the loop was held up" { provide { Bed } { play([.Orphan, .Wait, .Write, .Late, .Turn], ink())? } }

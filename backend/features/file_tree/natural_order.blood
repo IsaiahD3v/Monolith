@@ -1,0 +1,35 @@
+/// Sorts names the way people do: a2 before a10.
+namespace file_tree
+
+/// Compares names with their numbers read as numbers, so `a2` comes before `a10`.
+priv fn natural(a: [u8], b: [u8]) -> Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len && j < b.len {
+        if is_digit(a[i]) && is_digit(b[j]) {
+            let a_end = digits_end(a, mut i)
+            let b_end = digits_end(b, mut j)
+            // Without leading zeros, the longer number is the larger one.
+            if a_end - i != b_end - j { return (a_end - i).cmp(b_end - j) }
+            let c = std.bytes.cmp(a[i..a_end], b[j..b_end])
+            if !(c is .Equal) { return c }
+            i = a_end
+            j = b_end
+        } else {
+            if a[i] != b[j] { return a[i].cmp(b[j]) }
+            i += 1
+            j += 1
+        }
+    }
+    (a.len - i).cmp(b.len - j)
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Moves `at` past leading zeros and returns where the digits end.
+priv fn digits_end(d: [u8], mut at: u64) -> u64 {
+    while at < d.len && d[at] == '0' { at += 1 }
+    let end = at
+    while end < d.len && is_digit(d[end]) { end += 1 }
+    end
+}

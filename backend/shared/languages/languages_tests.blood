@@ -1,0 +1,55 @@
+/// Files get the right language, and definitions are told from uses.
+namespace languages
+
+test "a language comes from the name, the extension or the first line" {
+    let cases: Vec<(str, str, str)> = [
+        ("/a/main.py", "", "python"), ("/a/B.TS", "", "typescript"), ("/a/Makefile", "", "makefile"),
+        ("/a/Dockerfile", "", "dockerfile"), ("/a/x.unknown", "", "text"), ("/a/noext", "#!/usr/bin/env -S python3 -u", "python"),
+        ("/a/noext", "#!/bin/sh", "shell"), ("/a/noext", "#![allow(x)]", "text"), ("/a/.bashrc", "", "shell"),
+        ("/a/x.h", "", "c-header"), ("/a/", "", "text"), ("", "", "text"), ("/a/.py", "", "text"),
+    ]
+    for (path, first, want) in cases { std.test.assert_eq(path, language_id(path, first), want.clone()) }
+}
+
+test "every language has one id, and what runs says what to install" {
+    let seen: Vec<str> = []
+    for l in LANGUAGES {
+        assert !seen.contains(l.id)
+        seen.push(l.id.clone())
+        assert l.build.is_empty() || !l.run.is_empty()
+    }
+}
+
+/// The kind found for the name between `«` and `»`, or `-`.
+priv fn kind_in(language: str, marked: str) -> str {
+    let lo = marked.find("«") ?? 0
+    let line = marked.replace("«", "")
+    let hi = line.find("»") ?? 0
+    definition(line.replace("»", ""), lo, hi, language, false) ?? "-"
+}
+
+test "definitions are told from uses" {
+    let cases: Vec<(str, str, str)> = [
+        ("typescript", "export async function «go»(a: b) {", "function"), ("typescript", "export function* «go»() {", "function"),
+        ("typescript", "\tprivate static async «go»<T>(a: T): Promise<T> {", "function"), ("typescript", "\t«go»(a: b): void;", "function"),
+        ("typescript", "\tif («go»(a)) {", "-"), ("typescript", "\ta.«go»(b => {", "-"), ("typescript", "\treturn «go»(a);", "-"),
+        ("typescript", "import { type «Go», x } from 'y'", "-"), ("typescript", "export type «Go» = string;", "type"),
+        ("typescript", "export default class «Go» extends A {", "class"), ("typescript", "const «go» = 1;", "constant"),
+        ("typescript", "\tconst «go» = 1;", "-"), ("typescript", "\tprivate readonly a: «Go»;", "-"),
+        ("typescript", "\tprivate readonly «go» = new A();", "variable"), ("typescript", "// class «Go»", "-"),
+        ("typescript", " * a function «go» that", "-"), ("typescript", "x = 'class «Go»'", "-"), ("typescript", "\twhile (a) {", "-"),
+        ("python", "    async def «go»(self):", "function"), ("python", "class «Go»(Base):", "class"), ("python", "«GO» = 1", "variable"),
+        ("python", "«go» == 1", "-"), ("python", "print(«go»)", "-"), ("ruby", "  def self.«go»", "function"),
+        ("rust", "    pub(crate) async fn «go»<T>(x: T) -> T {", "function"), ("rust", "macro_rules! «go» {", "function"),
+        ("rust", "pub struct «Go»;", "type"), ("rust", "impl «Go» {", "-"), ("go", "func (s *Server) «Run»() error {", "function"),
+        ("go", "type «Server» struct {", "type"), ("swift", "    public static func «go»(_ a: Int) {", "function"),
+        ("swift", "protocol «Go» {", "interface"), ("kotlin", "fun <T> List<T>.«go»() {", "function"),
+        ("java", "    public static List<String> «go»(int a) {", "function"), ("java", "    return «go»(a);", "-"),
+        ("java", "public final class «Go» {", "class"), ("c", "static int «go»(void)", "function"), ("c", "    «go»(a);", "-"),
+        ("c", "#define «GO» 1", "constant"), ("c", "struct «go» *x;", "-"), ("c", "struct «go» {", "type"), ("c", "} «go»;", "type"),
+        ("cpp", "void Server::«run»(int a) {", "function"), ("blood", "pub fn Walk.«next»(mut w: Walk) {", "function"),
+        ("lua", "local function «go»(a)", "function"), ("shell", "«go»() {", "function"), ("php", "    public function «go»($$a) {", "function"),
+        ("markdown", "class «Go»", "-"), ("typescript", "«»", "-"),
+    ]
+    for (language, line, want) in cases { std.test.assert_eq("$language: $line", kind_in(language, line), want.clone()) }
+}

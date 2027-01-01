@@ -1,0 +1,21 @@
+/// Answers `agent.list`: which of them are installed.
+namespace agents
+
+/// The result of `agent.list`.
+pub fn agents_json(env: [(str, str)]) -> str needs { std.sys.Fs } {
+    let items: Vec<str> = []
+    for a in agents() {
+        let command = a.command.clone()
+        let found = match find_agent(env, a.command[0]) {
+            .Some(path) => {
+                // Not on the PATH: it is started by its place.
+                if shell_environment.find_program(env, command[0]).is_none() { command[0] = path.clone() }
+                "true,\"path\":${messages.quote(path)}"
+            }
+            .None => "false"
+        }
+        let argv: Vec<str> = command.map { c => messages.quote(c) }
+        items.push("{\"id\":\"${a.id}\",\"name\":\"${a.name}\",\"command\":[${std.text.join(argv, ",")}],\"installed\":$found,\"install_hint\":${messages.quote(a.install_hint)}}")
+    }
+    "{\"agents\":[${std.text.join(items, ",")}]}"
+}

@@ -1,0 +1,58 @@
+/// A file's name never becomes shell code, whatever it is.
+namespace run_code
+
+priv const BITS: [str; 24] = [
+    "a", "main", " ", "'", "\"", "`", "$(touch pwned)", "$$PATH", ";", "&&", "|", ">pwned", "<", "\\", "\n", "\t", "-rf", "--", "*", "?", "#", "~", "é😀", "$1",
+]
+
+test "the script of a plan never depends on the name, and the path is one word of its own" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        // Every tool there may be, so that every kind of file can be run.
+        let bin = dir.join("bin")?
+        std.sys.Fs.create_dir(bin)?
+        for l in languages.LANGUAGES {
+            for tools in [l.run.clone(), l.also.clone()] {
+                for tool in tools.split("|") {
+                    if tool.is_empty() || tool.starts_with("/") { continue }
+                    let at = "$bin/${tool.split(" ")[0]}"
+                    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(at), .Truncate, 0o755)?
+                    std.sys.Fs.close_quiet(move fd)
+                }
+            }
+        }
+        let env: Vec<(str, str)> = [("PATH", bin.clone())]
+        let built: u64 = 0
+        for l in languages.LANGUAGES {
+            if l.run.is_empty() || l.exts.is_empty() { continue }
+            let ext = l.exts.split(" ")[0].clone()
+            let plain = plan_of(dir.path(), "plain.$ext", env)?
+            for _ in 0..12 {
+                let name = ""
+                for _ in 0..1 + t.pick(5) { name.push(BITS[t.pick(BITS.len())]) }
+                // In a folder with such a name too.
+                let folder = if t.bool() { "" } else { "${BITS[t.pick(BITS.len())]}d/" }
+                let path = "$folder$name.$ext"
+                let p = plan_of(dir.path(), path, env)?
+                let whole = "${dir.path()}/$path"
+                assert p.argv.len() == plain.argv.len()
+                let seen: u64 = 0
+                for i in 0..p.argv.len() {
+                    if p.argv[i] == whole { seen += 1; assert plain.argv[i] == "${dir.path()}/plain.$ext" } else { assert p.argv[i] == plain.argv[i] }
+                }
+                assert seen == 1
+                if p.argv[1] == "-c" { built += 1 }
+                for c in std.bytes.of_str("${p.title}${p.command}") { assert c >= 32 && c != 127 }
+            }
+        }
+        assert built > 80
+    }
+}
+
+priv fn plan_of(root: str, rel: str, env: Vec<(str, str)>) -> RunPlan needs { std.sys.Fs } fails { messages.Fail, std.sys.IoError } {
+    let path = "$root/$rel"
+    std.sys.Fs.make_dir_all(text_helpers.parent(path))?
+    std.sys.Fs.write_atomic(path, "x")?
+    plan_run(path, env)?
+}

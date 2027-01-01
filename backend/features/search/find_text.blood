@@ -1,0 +1,13 @@
+/// Answers `search.text`: every place where a text or a pattern is.
+namespace search
+
+@derive(std.Json) priv struct TextHits { matches: Vec<folder_scan.TextHit>, truncated: bool }
+
+priv fn search_text(root: str, p: folder_scan.TextParams, env: [(str, str)], changed: folder_scan.Changed, stop: std.sync.WaitFlag) -> TextHits needs { std.sys.Fs, std.tasks.Tasks } fails { regex.Refused } {
+    if p.query.is_empty() { return TextHits { matches: [], truncated: false } }
+    let found = folder_scan.scan(root, folder_scan.query_of(p)?, env, changed, stop)
+    let truncated = found.truncated
+    let matches: Vec<folder_scan.TextHit> = []
+    for m in move found.matches { matches.push(m.hit) }
+    TextHits { matches, truncated }
+}

@@ -1,0 +1,56 @@
+/// Reads a file's bytes, whole or piece by piece. Refuses folders, pipes and files that are too large.
+namespace files
+
+/// Larger files are not opened: 20 MiB.
+priv const MAX_READ: u64 = 20971520
+
+/// How much of a file is in memory at a time when only its hash is wanted.
+priv const PIECE: u64 = 262144
+
+/// Opens the regular file `real`. `shown` is the path for messages.
+priv fn open_file(real: str, shown: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError, messages.Fail } {
+    // Without blocking, so a named pipe can't hang us.
+    let fd = std.sys.Fs.open(real, .ReadNonBlock)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let kind = std.sys.Fs.stat_fd(fd)?.kind
+    if kind is .Dir { fail messages.Fail.is_dir("$shown: a folder") }
+    if !(kind is .File) { fail messages.Fail.io("$shown: not a regular file") }
+    fd
+}
+
+/// The whole file in memory.
+priv fn bytes_at(real: str, shown: str, max: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { messages.Fail } {
+    try {
+        let fd = open_file(real, shown)?
+        defer std.sys.Fs.close_quiet(move fd)
+        if std.sys.Fs.size(fd)? > max { fail messages.Fail.too_large("$shown: larger than 20 MiB") }
+        std.sys.Fs.read_regular_bounded_fd(fd, max)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail folder_rules.told(kind, shown)
+        _ => ?
+    }
+}
+
+/// Reads the file piece by piece and keeps only what `Scan` keeps.
+priv fn scan_at(real: str, shown: str) -> Scan needs { std.sys.Fs } fails { messages.Fail } {
+    try {
+        let fd = open_file(real, shown)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let seen = Scan.new()
+        let piece = std.bytes.Bytes.with_capacity(std.num.min(std.sys.Fs.size(fd)? + 1, PIECE))
+        while std.sys.Fs.read_at(fd, seen.size, PIECE, mut piece)? > 0 {
+            seen.push(piece)
+            piece.clear()
+        }
+        seen
+    } catch {
+        std.sys.IoError { kind, .. } => fail folder_rules.told(kind, shown)
+        _ => ?
+    }
+}
+
+/// `.None` when there is no file.
+priv fn scan_now(real: str, shown: str) -> Option<Scan> needs { std.sys.Fs } fails { messages.Fail } {
+    let there = std.sys.Fs.exists(real) catch { e => fail folder_rules.told(e.kind, shown) }
+    if there { .Some(scan_at(real, shown)?) } else { .None }
+}

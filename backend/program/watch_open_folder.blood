@@ -1,0 +1,32 @@
+/// Watches the open folder, notes what changed for the searches, and tells the app.
+namespace program
+
+priv fn watch_folders(c: Core) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Stdio, PrioritySys } {
+    lower_thread()
+    loop {
+        let s = c.to_watch.recv() catch { _ => return }
+        s.with { f =>
+            if !f.closed.is_set() { watch_folder(c, f) }
+            f.ready.notify_all()
+        }
+        end_folder(move s)
+    }
+}
+
+/// Notes what changed, so that a search knows what the index can't, then tells the app.
+priv fn pass_changes(c: Core) needs { std.sys.Clock, PrioritySys } {
+    lower_thread()
+    loop {
+        let line = c.seen.recv() catch { _ => return }
+        let now = std.sys.Clock.now()
+        c.index.with { mut x => { x.note_line(line); x.changed_at = now } }
+        c.send(move line)
+    }
+}
+
+/// Blocks until the folder is closed.
+priv fn watch_folder(c: Core, f: Folder) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Stdio } {
+    folder_watch.watch(f.root, f.watcher, f.ready, c.seen_sink) catch {
+        e => { std.sys.Stdio.eprintln("watch: ${e.message}"); c.index.with { mut x => x.not_watched(f.turn) } }
+    }
+}

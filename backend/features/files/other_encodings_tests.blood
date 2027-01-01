@@ -1,0 +1,44 @@
+/// Every encoding there and back, and what happens to bytes that mean nothing.
+namespace files
+
+priv fn there(raw: [u8], wish: str) -> (str, u64) {
+    let .Some(d) = decode(raw, wish, true) else { return ("nothing", 0) }
+    (std.text.from_utf8_lossy(d.bytes), d.unreadable)
+}
+
+test "every byte of Windows Latin 1 comes back the same" {
+    let all: Vec<u8> = []
+    for i in 0..256 { all.push(i.to_u8()) }
+    let (text, unreadable) = there(all, "windows-1252")
+    assert unreadable == 0
+    assert (encode(text, .Western, false) ?? std.bytes.Bytes.new()).view_of() == all.view_of()
+}
+
+test "every character there is comes back from UTF-16" {
+    let text = std.bytes.Bytes.new()
+    for c in 1..0x110000 { if c < 0xD800 || c >= 0xE000 { push_scalar(mut text, c.to_u32()) } }
+    let whole = std.bytes.Bytes.into_str(move text) ?? ""
+    assert whole.len() > 4_000_000
+    for big in [false, true] {
+        let raw = encode(whole, if big { .Utf16Be } else { .Utf16Le }, true) ?? std.bytes.Bytes.new()
+        let .Some(d) = decode(raw, "utf-8", false) else { assert false; return }
+        assert d.unreadable == 0 && d.bytes.view_of() == std.bytes.of_str(whole).view_of()
+    }
+}
+
+test "what has no meaning becomes a box, and is counted" {
+    assert there(b"a\xFFb\xC3", "utf-8") == ("a\u{FFFD}b\u{FFFD}", 2)
+    assert there(b"\xED\xA0\x80", "utf-8") == ("\u{FFFD}\u{FFFD}\u{FFFD}", 3)
+    assert there(b"\xFF\xFEa\x00\x00\xD8b\x00c", "utf-8") == ("a\u{FFFD}b\u{FFFD}", 2)
+    assert decode(b"a\xFF", "utf-8", false) is .None
+    assert there(b"\x00a\x00b", "utf-16").0 == "ab" && there(b"a\x00b\x00", "utf-16").0 == "ab"
+}
+
+test "any bytes at all can be read" (seed: u64, mut t: std.Tape) {
+    let raw: Vec<u8> = []
+    for _ in 0..t.pick(40) { raw.push(t.pick(256).to_u8()) }
+    for wish in ["utf-8", "utf-16", "windows-1252"] {
+        let .Some(d) = decode(raw, wish, true) else { assert false; return }
+        assert text_helpers.is_utf8(d.bytes)
+    }
+}

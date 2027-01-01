@@ -1,0 +1,66 @@
+/// Turns what Git says when it refuses into a sentence that says what to do.
+namespace source_control
+
+priv fn explain(said: std.sys.Output) -> messages.Fail {
+    let s = "${said.stderr}\n${said.stdout}"
+    for (sign, code, words) in KNOWN { if s.contains(sign) { return messages.Fail.new(code, words) } }
+    let first = ""
+    for line in s.split("\n") {
+        let l = line.trim()
+        if l.is_empty() || l.starts_with("hint:") || l.starts_with("warning:") { continue }
+        let bare = if l.starts_with("fatal: ") { l["fatal: ".len()..l.len()] } else if l.starts_with("error: ") { l["error: ".len()..l.len()] } else { l }
+        if first.is_empty() || l.starts_with("fatal:") || l.starts_with("error:") { first = bare.clone() }
+        if l.starts_with("fatal:") || l.starts_with("error:") { break }
+    }
+    if first.is_empty() { first = "Git couldn’t do that." }
+    messages.Fail.io(first[0..first.floor_char_boundary(std.num.min(first.len(), 400))].clone())
+}
+
+/// A part of their own words, the code and what the user reads. The first that fits counts.
+priv const KNOWN: [(str, str, str); 45] = [
+    ("GITHUB PUSH PROTECTION", "refused", "GitHub found a password or a key in one of the commits, so it doesn’t take them. Undo that commit, take the secret out, and commit again."),
+    ("GH001", "refused", "A file in these commits is over 100 MB, which GitHub doesn’t take."),
+    ("GH006", "refused", "This branch is protected on GitHub. Make a new branch, push that, and open a pull request on GitHub."),
+    ("GH013", "refused", "The rules of this repository on GitHub don’t allow this push."),
+    ("without `workflow` scope", "sign_in", "GitHub wants a new sign-in before it takes changes to .github/workflows. Sign in again, then push."),
+    ("SAML", "sign_in", "This organization wants to know who you are. Sign in to GitHub again and allow the organization there."),
+    ("ermission to ", "permission", "Your account may not write to this repository. Ask its owner, or publish to a repository of your own."),
+    ("returned error: 403", "permission", "Your account may not do this in this repository. Ask its owner, or publish to a repository of your own."),
+    ("Host key verification failed", "sign_in", "This Mac doesn’t know the server yet. Run “ssh -T git@github.com” in the terminal once."),
+    ("not currently on a branch", "no_branch", "One commit is checked out and no branch. Choose a branch first."),
+    ("no tracking information", "not_found", "The server doesn’t have this branch yet, so there is nothing to pull."),
+    ("find remote ref", "not_found", "The server doesn’t have this branch any more. Push to bring it back, or choose another one."),
+    ("not a git repository", "no_repo", "This folder isn’t under source control yet."),
+    ("detected dubious ownership", "permission", "This folder belongs to another user of this Mac, so Git leaves it alone."),
+    ("lease tell me who you are", "no_identity", "Git needs your name and email for the first commit."),
+    ("no email was given", "no_identity", "Git needs your name and email for the first commit."),
+    ("no name was given", "no_identity", "Git needs your name and email for the first commit."),
+    ("empty ident name", "no_identity", "Git needs your name and email for the first commit."),
+    ("[rejected]", "conflict", "There are newer commits on the server. Pull first, then push."),
+    ("could not read Username", "sign_in", "The server wants to know who you are. Sign in to GitHub, then try again."),
+    ("Authentication failed", "sign_in", "The server didn’t accept your sign-in. Sign in to GitHub again, then try again."),
+    ("Permission denied (publickey", "sign_in", "The server didn’t accept your SSH key. Add it on GitHub under Settings > SSH keys."),
+    ("Repository not found", "sign_in", "GitHub doesn’t know this repository, or your account may not see it. Is it the right account?"),
+    ("Could not resolve host", "offline", "The server can’t be reached. Are you online?"),
+    ("Could not read from remote", "offline", "The server can’t be reached, or doesn’t let you in."),
+    ("Automatic merge failed", "merge", "You and somebody else changed the same lines. Choose what stays in the marked files, then commit."),
+    ("would be overwritten by merge", "conflict", "Commit your changes first, then pull."),
+    ("would be overwritten by checkout", "conflict", "Commit your changes first, then switch."),
+    ("fix conflicts and then commit", "conflict", "Finish the merge first: choose what stays in the marked files."),
+    ("Exiting because of an unresolved conflict", "conflict", "Finish the merge first: choose what stays in the marked files."),
+    ("You have not concluded your merge", "conflict", "Finish the merge first, by committing it."),
+    ("nothing to commit", "nothing", "There is nothing to commit."),
+    ("nothing added to commit", "nothing", "There is nothing to commit."),
+    ("GH_TOKEN environment variable is being used", "sign_in", "Your shell’s own settings sign you in with GH_TOKEN. Take that out of them to sign in here."),
+    ("GITHUB_TOKEN environment variable is being used", "sign_in", "Your shell’s own settings sign you in with GITHUB_TOKEN. Take that out of them to sign in here."),
+    ("code has expired", "sign_in", "Nobody typed the code in time. Try again for a new one."),
+    ("access_denied", "sign_in", "The sign-in was turned down on GitHub."),
+    ("gh auth login", "sign_in", "Sign in to GitHub first."),
+    ("HTTP 401", "sign_in", "GitHub doesn’t accept your sign-in any more. Sign in again."),
+    ("already exists on this account", "exists", "You already have a repository with this name."),
+    ("rate limit", "offline", "GitHub got too many questions from you. Try again in a few minutes."),
+    ("HTTP 403", "permission", "GitHub doesn’t let your account do this."),
+    ("HTTP 404", "not_found", "GitHub doesn’t know it, or your account may not see it."),
+    ("error connecting to", "offline", "GitHub can’t be reached. Are you online?"),
+    ("dial tcp", "offline", "GitHub can’t be reached. Are you online?"),
+]

@@ -1,0 +1,52 @@
+/// Opens a folder, and stops what ran for the one before.
+namespace program
+
+/// An opened folder. `closed` is set when it is no longer the open one, `ready` when changes are being seen.
+priv struct Folder { root: str, turn: u64, watcher: folder_watch.Watcher, closed: std.sync.WaitFlag, ready: std.sync.WaitFlag }
+
+/// Makes `root` the open folder, or none, and stops what ran for the one before.
+pub fn Core.set_folder(c: Core, root: Option<str>) needs { std.sys.Process, std.sys.Fs } {
+    c.end_searches()
+    let (pid, turn) = c.index.with { mut x => { let p = x.reset(); (p, x.turn) } }
+    if pid > 0 { std.sys.Process.kill(pid, 9) catch { _ => {} } }
+    let next: Option<std.sync.Shared<Folder>> = if root is .Some(r) {
+        let f = std.sync.Shared.new(Folder { root: r.clone(), turn, watcher: folder_watch.Watcher.new(), closed: std.sync.WaitFlag.new(), ready: std.sync.WaitFlag.new() })
+        hand_over(c.to_watch, f.share())
+        hand_over(c.to_index, f.share())
+        .Some(move f)
+    } else { .None }
+    let old = c.folder.with { mut f => std.mem.replace(mut f, move next) }
+    if move old is .Some(f) {
+        f.with { x => {
+            x.closed.notify_all()
+            x.watcher.stop()
+        } }
+        end_folder(move f)
+    }
+}
+
+/// Lets go of a folder; the last one to do so removes the watcher's private files.
+priv fn end_folder(move f: std.sync.Shared<Folder>) needs { std.sys.Fs } {
+    f.release_with { move x =>
+        let Folder { watcher, .. } = move x
+        folder_watch.Watcher.free(move watcher)
+    }
+}
+
+priv fn hand_over(to: std.sync.Channel<std.sync.Shared<Folder>>, move f: std.sync.Shared<Folder>) needs { std.sys.Fs } {
+    match move to.send(move f) {
+        .Err(.Closed { item }) | .Err(.Full { item }) => end_folder(move item)
+        .Ok(_) => {}
+    }
+}
+
+@derive(std.Json) priv struct OpenParams { path: str }
+@derive(std.Json) priv struct OpenResult { root: str, name: str }
+
+priv fn open_workspace(c: Core, params: str) -> str needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { messages.Fail } {
+    let p = messages.decode<OpenParams>(params)?
+    if !p.path.starts_with("/") { fail messages.Fail.bad_request("path must be absolute") }
+    let root = folder_rules.resolve_root(p.path)?
+    c.set_folder(.Some(root.clone()))
+    std.json.encode(OpenResult { name: std.path.file_name(root) ?? "/", root })
+}

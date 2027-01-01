@@ -1,0 +1,10 @@
+/// Formatting code with the language's own formatter.
+Package {
+    name: "format_code"
+    caps: [.Fs, .Process]
+    deps: [
+        Dep { name: "messages", caps: [] }
+        Dep { name: "text_helpers", caps: [] }
+        Dep { name: "programs", caps: [.Fs, .Process] }
+    ]
+}

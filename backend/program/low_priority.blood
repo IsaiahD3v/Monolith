@@ -1,0 +1,24 @@
+/// Low priority for background work, so that macOS runs it on the efficient cores. Nothing the user starts may be
+/// spawned from a process or thread that called these.
+namespace program
+
+priv shareable extern service PrioritySys {
+    @target(os = "linux", os = "macos")
+    fn set(which: i32, who: u32, value: i32) -> i32 = "setpriority"
+    @target(os = "macos")
+    fn set_qos(class: u32, relative: i32) -> i32 = "pthread_set_qos_class_self_np"
+}
+
+/// Puts this whole process in the background. For `--index` only. A failure only costs energy.
+priv fn lower_process() needs { PrioritySys } {
+    let _ = if std.os.target() is .MacOs {
+        PrioritySys.set(4, 0, 4096) // PRIO_DARWIN_PROCESS, this process, PRIO_DARWIN_BG
+    } else {
+        PrioritySys.set(0, 0, 19) // PRIO_PROCESS, this process, the nicest
+    }
+}
+
+/// Marks the calling thread as utility work. For the tasks that watch the folder; they never spawn.
+priv fn lower_thread() needs { PrioritySys } {
+    if std.os.target() is .MacOs { let _ = PrioritySys.set_qos(17, 0) } // QOS_CLASS_UTILITY
+}

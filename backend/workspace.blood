@@ -1,0 +1,5 @@
+/// Who may talk to whom: program -> features -> shared. Each package lists what it uses in its package.blood,
+/// and the compiler refuses everything else. See docs/ARCHITECTURE.md.
+Workspace {
+    members: ["program", "features/*", "shared/*"]
+}

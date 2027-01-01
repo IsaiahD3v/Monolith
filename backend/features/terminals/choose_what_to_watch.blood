@@ -1,0 +1,26 @@
+/// Tells the system which terminals to wake the loop for.
+namespace terminals
+
+/// Tells the poller what this terminal waits for. A terminal that waits for nothing is taken out,
+/// because a hang-up would otherwise wake the loop again and again.
+priv fn rewatch(mut p: std.sys.Poller, mut t: Live) needs { std.sys.Poll } {
+    let read = !t.eof && !t.paused
+    let write = !t.eof && !t.input.is_empty()
+    let want: Watch = if read && write { .Both } else if read { .Read } else if write { .Write } else { .Nothing }
+    if want == t.watch { return }
+    let token = std.sys.Token { raw: t.token }
+    let interest = match want {
+        .Nothing | .Read => std.sys.Interest.of(.Readable)
+        .Write => std.sys.Interest.of(.Writable)
+        .Both => std.sys.Interest.of(.Readable).with(.Writable)
+    }
+    try {
+        if want is .Nothing { std.sys.Poll.deregister(mut p, t.fd)? }
+        else if t.watch is .Nothing { std.sys.Poll.register(mut p, t.fd, token, interest)? }
+        else { std.sys.Poll.modify(mut p, t.fd, token, interest)? }
+    } catch {
+        // Can't be watched: treat it as ended, and let `on_time` wait for the program.
+        std.sys.IoError { .. } => t.eof = true
+    }
+    t.watch = want
+}

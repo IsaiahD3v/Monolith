@@ -1,0 +1,66 @@
+/// Answers `tree.list`: one level of the tree, sorted, with ignored entries marked.
+namespace file_tree
+
+@derive(std.Json) pub struct ListParams { pub path: str, pub show_hidden: bool = false }
+
+pub fn list(p: ListParams, root: Option<str>) -> str needs { std.sys.Fs } fails { messages.Fail } {
+    let dir = folder_rules.clean(p.path)?
+    let found = std.sys.Fs.list_lossless(dir) catch { e => fail folder_rules.told(e.kind, dir) }
+    let base = if root is .Some(r) && folder_rules.within(r, dir) { r.clone() } else { dir.clone() }
+    let rel = if base == dir { "" } else { dir[(if base == "/" { 1 } else { base.len() + 1 })..].clone() }
+    let rules = folder_rules.rules_for(base, rel)
+    let names = std.bytes.Bytes.with_capacity(found.entries.len() * 32)
+    let rows: Vec<Row> = Vec.with_capacity(found.entries.len())
+    for e in found.entries { add_row(mut rows, mut names, dir, rel, e.name, p.show_hidden, rules) }
+    // Names that aren't UTF-8 are shown with U+FFFD. No such path exists, so opening one gives `not_found`.
+    for raw in found.invalid { add_row(mut rows, mut names, dir, rel, raw, p.show_hidden, rules) }
+    rows.sort_by { (a: Row, b: Row) -> Ordering =>
+        if a.folder != b.folder { return if a.folder { .Less } else { .Greater } }
+        match natural(a.key_in(names), b.key_in(names)) {
+            .Equal => std.bytes.cmp(a.name_in(names), b.name_in(names))
+            other => other
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(rows.len() * (dir.len() + 160) + 64)
+    out.push_str("{\"path\":")
+    std.json.push_str(mut out, dir)
+    out.push_str(",\"entries\":[")
+    for i in 0..rows.len() {
+        if i > 0 { out.push_byte(',') }
+        push_row(mut out, rows[i], std.text.from_utf8_lossy(rows[i].name_in(names)), dir)
+    }
+    out.push_str("]}")
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Adds one entry, unless it is hidden or went away while we were listing.
+priv fn add_row(
+    mut rows: Vec<Row>, mut names: std.bytes.Bytes, dir: str, rel: str, leaf: [u8], show_hidden: bool, rules: folder_rules.Rules,
+) needs { std.sys.Fs } {
+    if leaf[0] == '.' && (!show_hidden || leaf == b".git" || leaf == b".DS_Store") { return }
+    let path = std.path.OsPath.from_owned_bytes(walk.join_path_bytes(dir, leaf))
+    let r = Row {
+        name: names.len().to_u32(), name_len: leaf.len.to_u32(), key_len: 0,
+        kind: .File, target: .None, folder: false, ignored: false, size: 0, mtime: 0,
+    }
+    match try std.sys.Fs.stat_os(path) {
+        .Ok(st) => {
+            r.kind = st.kind
+            r.size = st.len
+            r.mtime = folder_rules.millis(st.modified)
+        }
+        .Err(e) => if e.kind is .NotFound { return }
+    }
+    if r.kind is .Symlink {
+        // A link that leads nowhere keeps `.Symlink` as its target.
+        r.target = .Some(match try std.sys.Fs.stat_follow_os(path) { .Ok(st) => st.kind, .Err(_) => .Symlink })
+    }
+    r.folder = r.kind is .Dir || r.target is .Some(.Dir)
+    r.ignored = rules.all || (rules.git.has_any_rules() && rules.git.ignored_bytes(
+        walk.join_path_bytes(rel, leaf).view_of(), if r.kind is .Dir { .Dir } else { .File }))
+    let key = std.text.lower(std.text.from_utf8_lossy(leaf))
+    r.key_len = key.len().to_u32()
+    names.push_bytes(leaf)
+    names.push_str(key)
+    rows.push(r)
+}

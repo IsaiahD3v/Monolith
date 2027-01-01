@@ -1,0 +1,71 @@
+/// How a file of each language is run: directly, after a build, or not until something is installed.
+namespace run_code
+
+/// How a file would be run on this machine.
+priv enum Way {
+    /// Monolith has no way to run this kind of file.
+    No
+    /// It could be run, but `tool` isn't installed.
+    Missing { tool: str, get: str }
+    /// `words` before the path is the whole command; `label` names the program.
+    Direct { label: str, words: Vec<str>, cwd: str, shown: str }
+    /// A build line, its compiler and its second program.
+    Build { label: str, line: str, tool: str, also: str, shown: str }
+}
+
+priv fn way_of(path: str, first_line: str, env: [(str, str)]) -> Way needs { std.sys.Fs } {
+    let file = text_helpers.base_name(path).to_owned()
+    let shown_file = shell_word(file)
+    // An executable script says itself how it wants to be run.
+    if languages.shebang(first_line) is .Some(program) {
+        if programs.is_program(path) && programs.which(program, env) is .Some {
+            return Way.Direct { label: text_helpers.base_name(program).to_owned(), words: [], cwd: "", shown: "./$shown_file" }
+        }
+    }
+    let l = languages.language_of(path, first_line)
+    if l.run.is_empty() { return .No }
+    if l.id == "rust" {
+        if cargo_run(path, env, l.get) is .Some(way) { return way }
+    }
+    if l.id == "python" {
+        for venv in [".venv/bin/python", "venv/bin/python"] {
+            if programs.find_up(path, venv) is .Some(folder) {
+                let python = "$folder/$venv"
+                if programs.is_program(python) { return Way.Direct { label: "python ($venv)", words: [python], cwd: "", shown: "$venv $shown_file" } }
+            }
+        }
+    }
+    let want = if l.want.is_empty() { first_word(l.run.split("|")[0]) } else { l.want.clone() }
+    let missing = Way.Missing { tool: want, get: l.get.clone() }
+    // First what is on the PATH, then what Monolith installed beside it.
+    for on_path in [true, false] { for choice in l.run.split("|") {
+        let words = choice.split(" ")
+        let .Some(tool) = (if on_path { programs.which(words[0], env) } else { programs.kept(words[0], env, l.get) }) else { continue }
+        let label = text_helpers.base_name(words[0]).to_owned()
+        words[0] = tool.clone()
+        if l.build.is_empty() {
+            let rest = std.text.join(words.slice(1, words.len()), " ")
+            let shown = if rest.is_empty() { "$label $shown_file" } else { "$label $rest $shown_file" }
+            return Way.Direct { label, words, cwd: "", shown }
+        }
+        let also = ""
+        if !l.also.is_empty() {
+            let found = false
+            for a in l.also.split("|") {
+                if !found && programs.which(a, env) is .Some(p) { also = p; found = true }
+            }
+            if !found { return Way.Missing { tool: text_helpers.base_name(l.also.split("|")[0]).to_owned(), get: "brew install openjdk" } }
+        }
+        let line = l.build.clone()
+        let shown = "$label $shown_file, then run it"
+        // A Go file in a module is built with the rest of its package.
+        if l.id == "go" && programs.find_up(path, "go.mod") is .Some {
+            line = line.replace("\"$1\"", ".")
+            shown = "go build, then run it"
+        }
+        return Way.Build { label, line, tool, also, shown }
+    } }
+    missing
+}
+
+priv fn first_word(s: str) -> str { s.split(" ")[0].clone() }

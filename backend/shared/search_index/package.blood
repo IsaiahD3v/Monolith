@@ -1,0 +1,10 @@
+/// The index on disk that lets a search skip files. It never decides what is found, only what needn't be read.
+Package {
+    name: "search_index"
+    caps: [.Env, .Fs]
+    test_caps: [.Clock, .Process, .Scheduler]
+    deps: [
+        Dep { name: "text_helpers", caps: [] }
+        Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+    ]
+}

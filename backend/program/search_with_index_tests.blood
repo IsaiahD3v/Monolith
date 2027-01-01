@@ -1,0 +1,50 @@
+/// Search and go to definition find the same with an index and without.
+namespace program
+
+priv fn search_for(method: str, params: str, root: Option<str>, env: Vec<(str, str)>, changed: folder_scan.Changed, stop: std.sync.WaitFlag) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { messages.Fail } {
+    if method == "symbol.find" { definitions.find(params, root, env, changed, stop)? } else { search.handle(method, params, root, env, changed, stop)? }
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+test "results are the same with an index and without" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.join("project")?
+        for dir in ["a", "b"] { std.sys.Fs.make_dir_all("$root/$dir")? }
+        for i in 0..2100 {
+            put("$root/${if i % 2 == 0 { "a" } else { "b" }}/f$i.ts", if i % 50 == 0 { "export class Needle {\n\tgo$i(): void;\n}\n" } else { "let k\u{212a}$i = 'x'\n" })?
+        }
+        std.tasks.sleep(std.time.millis(2100))?
+        let with: Vec<(str, str)> = [("HOME", t.join("home")?)]
+        assert search_index.build(root, with)
+        let stop = std.sync.WaitFlag.new()
+        defer stop.close()
+        for round in 0u64..3 {
+            // Round 1: files changed, came and went. Round 2: the same, and the core knows which folder.
+            if round == 1 {
+                put("$root/a/f2.ts", "class Needle {}\n")?
+                put("$root/b/new.ts", "// needle\n")?
+                std.sys.Fs.remove("$root/a/f100.ts")?
+                std.sys.Fs.rename("$root/b/f51.ts", "$root/b/f51b.ts")?
+            }
+            let changed = folder_scan.Changed { all: round < 2, paths: if round < 2 { [] } else { ["$root/b", "$root/a/f2.ts"] } }
+            for (method, params) in [
+                ("search.text", r#"{"query":"needle"}"#), ("search.text", r#"{"query":"needle","limit":7}"#),
+                ("search.text", r#"{"query":"Needle","case_sensitive":true}"#), ("search.text", r#"{"query":"kk1"}"#),
+                ("search.text", r#"{"query":"go1\\d0|nothing","regex":true}"#), ("search.text", r#"{"query":"needle\\s*\\{","regex":true}"#),
+                ("search.files", r#"{"query":"f51"}"#),
+            ] {
+                let plain = search_for(method, params, .Some(root.clone()), [], changed, stop)?
+                assert search_for(method, params, .Some(root.clone()), with, changed, stop)? == plain
+                std.test.assert_eq("$round $params", plain.len() > 100, true)
+            }
+            let plain = search_for("symbol.find", r#"{"name":"Needle"}"#, .Some(root.clone()), [], changed, stop)?
+            let quick = search_for("symbol.find", r#"{"name":"Needle"}"#, .Some(root.clone()), with, changed, stop)?
+            assert plain.contains("\"indexed\":false") && quick == plain.replace("\"indexed\":false", "\"indexed\":true")
+        }
+    }
+}

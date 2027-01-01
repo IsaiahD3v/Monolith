@@ -1,0 +1,12 @@
+/// Where a character starts, and whether bytes are text at all.
+namespace text_helpers
+
+pub fn char_start(b: [u8], at: u64) -> u64 {
+    let i = at
+    while i > 0 && b[i] >= 128 && b[i] < 192 { i -= 1 }
+    i
+}
+
+pub fn is_utf8(b: [u8]) -> bool {
+    try { std.bytes.validate_utf8(b)?; true } catch { std.Malformed { .. } => false }
+}

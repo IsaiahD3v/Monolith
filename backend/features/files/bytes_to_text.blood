@@ -1,0 +1,25 @@
+/// Turns a file's bytes into the text the app edits.
+namespace files
+
+/// The text of a file without its byte order mark, every CRLF turned into `\n`. A `\r` on its own stays.
+/// Takes the bytes, so a plain file isn't copied.
+priv fn text_of(move raw: std.bytes.Bytes, seen: Scan) -> str fails { std.Malformed } {
+    if !seen.has_bom() && seen.crlf == 0 { return std.bytes.Bytes.into_str(move raw)? }
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    push_text(mut out, if seen.has_bom() { raw.view_of()[3..] } else { raw.view_of() })
+    std.bytes.Bytes.into_str(move out)?
+}
+
+priv fn push_text(mut out: std.bytes.Bytes, body: [u8]) {
+    let at: u64 = 0
+    while at < body.len {
+        let nl = std.bytes.find_byte(body, at, body.len, '\n')
+        if nl == body.len {
+            out.push_bytes(body[at..])
+            break
+        }
+        out.push_bytes(body[at..line_end(body, at, nl)])
+        out.push_byte('\n')
+        at = nl + 1
+    }
+}

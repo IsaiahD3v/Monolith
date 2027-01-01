@@ -1,0 +1,34 @@
+/// Gives a program what the user types.
+namespace terminals
+
+/// Decodes `data` straight into the queue. The queue stays as it was when it can't.
+priv fn queue_input(mut t: Live, data: str) fails { messages.Fail } {
+    let at = t.input.len()
+    let room = data.len() / 4 * 3
+    if at + room > MAX_INPUT { fail messages.Fail.too_large("the program is not reading its input") }
+    let bytes: [u8] = data
+    t.input.resize(at + room, 0)
+    let n = std.enc.base64_decode_into(bytes, .Standard, mut t.input.slice_mut(at, at + room)) catch {
+        std.Malformed { .. } => { t.input.truncate(at); fail messages.Fail.bad_request("data is not base64") }
+    }
+    t.input.truncate(at + n)
+}
+
+/// Writes as much queued input as the program takes now.
+priv fn write_input(mut t: Live) needs { pty.PtySys, std.os.Libc } {
+    let at: u64 = 0
+    while at < t.input.len() {
+        let n = t.pty.write_some(t.input.view_range(at, t.input.len())) catch {
+            std.sys.IoError { kind, .. } => {
+                // Nobody will ever read it.
+                if !(kind is .WouldBlock) { at = t.input.len() }
+                0
+            }
+        }
+        if n == 0 { break }
+        at += n
+    }
+    t.input.consume(at)
+    // Don't keep the memory of a big paste.
+    if t.input.is_empty() && t.input.cap() > MAX_EVENT { t.input = std.bytes.Bytes.new() }
+}

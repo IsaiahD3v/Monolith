@@ -1,0 +1,21 @@
+/// The names that the folder defines.
+namespace completion
+
+priv fn defined_with(root: str, p: CompleteParams, env: [(str, str)], changed: folder_scan.Changed, stop: std.sync.WaitFlag) -> folder_scan.Matches needs { std.sys.Fs, std.tasks.Tasks } fails { regex.Refused } {
+    let q = folder_scan.Query {
+        pattern: regex.Matcher.from_parsed(regex.parse_runtime("${text_helpers.escaped(p.prefix)}[A-Za-z0-9_]+")?, regex.CompileOptions { budget: .Runtime })?,
+        // The open file is in `before` and `after`, newer than on disk.
+        whole: true, must: Option.None, needed: [[p.prefix.clone()]], limit: 400, one_each: false, defined_near: Option.Some(""),
+    }
+    folder_scan.scan(root, q, env, changed, stop)
+}
+
+/// The name that starts at `column` of `line`, counted in UTF-16 units from 1.
+priv fn name_at(line: str, column: u64) -> str {
+    let b: [u8] = line
+    let i: u64 = 0
+    while i < b.len() && text_helpers.utf16_len(b[0..i]) + 1 < column { i += 1 }
+    let from = i
+    while i < b.len() && text_helpers.is_name(b[i]) { i += 1 }
+    line[from..i].clone()
+}

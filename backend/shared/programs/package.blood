@@ -1,0 +1,9 @@
+/// Finding and running the tools of a language, such as its compiler or formatter.
+Package {
+    name: "programs"
+    caps: [.Fs, .Process]
+    deps: [
+        Dep { name: "text_helpers", caps: [] }
+        Dep { name: "languages", caps: [] }
+    ]
+}

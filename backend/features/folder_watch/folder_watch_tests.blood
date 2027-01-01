@@ -1,0 +1,191 @@
+/// The watcher on real folders. The time a wait may take is generous: other work may be running.
+namespace folder_watch
+
+priv const PATIENCE: u64 = 5_000_000_000
+@derive(std.Json) priv struct Line { event: str, params: Changed }
+
+/// The next event, or `.None` if there is none in `wait` nanoseconds.
+priv fn next(ch: std.sync.Channel<str>, wait: u64) -> Option<Changed> {
+    let line = ch.recv_timeout(wait) catch { _ => return .None }
+    let got = std.json.decode<Line>(line) catch { _ => return .None }
+    assert got.event == "fs.changed"
+    .Some(got.params)
+}
+
+/// Reads events until there is none for a while, and returns every path in them.
+/// macOS may still report what happened just before the watching began.
+priv fn drain(ch: std.sync.Channel<str>) -> Vec<str> {
+    let paths: Vec<str> = []
+    while next(ch, 700_000_000) is .Some(e) {
+        if e.overflow { paths.push("overflow") }
+        for c in e.changes { paths.push("${c.kind} ${c.path}") }
+    }
+    paths
+}
+
+/// Reads events until `path` is reported, and returns its kind.
+priv fn until(ch: std.sync.Channel<str>, path: str) -> str {
+    while next(ch, PATIENCE) is .Some(e) {
+        for c in e.changes {
+            if c.path == path { return c.kind.clone() }
+        }
+    }
+    "nothing"
+}
+
+/// Runs `body` while `root` is watched, then checks that the watcher stops at once.
+@inline priv fn watching(root: str, body: |std.sync.Channel<str>| -> () from { body })
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { messages.Fail }
+{
+    let w = Watcher.new()
+    let ch = std.sync.Channel.new<str>(0)
+    let ready = std.sync.WaitFlag.new()
+    scope {
+        let task = fork {
+            let out = ch.sink()
+            defer std.sync.Sink.release(move out)
+            watch(root, w, ready, out)?
+        }
+        assert ready.wait_timeout(PATIENCE)
+        body(ch)
+        let at = std.sys.Clock.now()
+        w.stop()
+        let r = std.tasks.Task.join(move task)
+        assert r.is_ok()
+        assert std.sys.Clock.now() - at < 1_000_000_000
+    }
+    std.sync.Channel.release(move ch)
+    std.sync.WaitFlag.close(move ready)
+    assert !(std.sys.Fs.exists(w.bell) ?? true)
+    Watcher.free(move w)
+}
+
+test "the first change comes at once, the rest every 300 ms, the last always" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = folder_rules.resolve_root(t.path())?
+        watching(root) { ch =>
+            let start = std.sys.Clock.now()
+            let events: u64 = 0
+            let last: u64 = 0
+            let n: u64 = 0
+            while std.sys.Clock.now() - start < 1_500_000_000 {
+                let _ = try put("$root/f$n", b"x")
+                n += 1
+                if next(ch, 5_000_000) is .Some {
+                    let now = std.sys.Clock.now()
+                    if events == 0 { assert now - start < 200_000_000 } else { assert now - last > 200_000_000 }
+                    events += 1
+                    last = now
+                }
+            }
+            assert events >= 3 && events <= 6
+            let _ = try put("$root/last", b"x")
+            assert until(ch, "$root/last") != "nothing"
+        }?
+    }
+}
+
+test "2,000 new files at once" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = folder_rules.resolve_root(t.path())?
+        watching(root) { ch =>
+            for i in 0..2000 { let _ = try put("$root/new$i", b"x") }
+            let seen = Set.new<str>()
+            let overflow = false
+            while seen.len() < 2000 && !overflow {
+                let .Some(e) = next(ch, PATIENCE) else { break }
+                overflow = e.overflow
+                // Only these: macOS reports the root too, and sometimes a file that something else put there.
+                for c in e.changes { if c.path.starts_with("$root/new") { let _ = seen.insert(c.path.clone()) } }
+            }
+            assert overflow || seen.len() == 2000
+        }?
+    }
+}
+
+test "ignored heavy folders are left out, others are not" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = folder_rules.resolve_root(t.path())?
+        for d in [".git", "node_modules/a", "pkg/node_modules", "target", "build"] { std.sys.Fs.make_dir_all("$root/$d")? }
+        put("$root/.gitignore", b"node_modules\n/target\n*.log\n")?
+        watching(root) { ch =>
+            for f in [".git/index", "node_modules/a/i.js", "pkg/node_modules/j.js", "target/o"] {
+                let _ = try put("$root/$f", b"x")
+            }
+            for seen in drain(ch) {
+                if seen == "overflow" || seen.contains("/.git/") || seen.contains("node_modules") || seen.contains("/target") {
+                    std.r#test.fail_msg("an ignored folder was reported: $seen")
+                }
+            }
+            // Not ignored, and an ignored file that may well be open.
+            let _ = try put("$root/build/o", b"x")
+            assert until(ch, "$root/build/o") != "nothing"
+            let _ = try put("$root/x.log", b"x")
+            assert until(ch, "$root/x.log") != "nothing"
+        }?
+    }
+}
+
+test "many changes, or lost ones, are an overflow" {
+    let e = watch.Event { path: "/a", kind: .Update }
+    assert changed_json([e.clone()], false) == "{\"changes\":[{\"path\":\"/a\",\"kind\":\"update\"}],\"overflow\":false}"
+    assert changed_json([e.clone()], true) == "{\"changes\":[],\"overflow\":true}"
+    assert changed_json(Vec.filled(MAX_CHANGES + 1, e), false) == "{\"changes\":[],\"overflow\":true}"
+}
+
+test "a stop before the start is not missed" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let w = Watcher.new()
+        defer Watcher.free(move w)
+        let ready = std.sync.WaitFlag.new()
+        defer std.sync.WaitFlag.close(move ready)
+        let ch = std.sync.Channel.new<str>(4)
+        defer std.sync.Channel.release(move ch)
+        let out = ch.sink()
+        defer std.sync.Sink.release(move out)
+        w.stop()
+        // Sleeps for ever when the stop is missed.
+        watch(folder_rules.resolve_root(t.path())?, w, ready, out)?
+        assert ready.is_set()
+    }
+}
+
+test "a root that went away is watched again when it is back" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = std.sys.Fs.resolve(t.path())?
+        let root = "$dir/project"
+        std.sys.Fs.create_dir(root)?
+        watching(root) { ch =>
+            let _ = drain(ch)
+            assert (try std.sys.Fs.rename(root, "$dir/away")).is_ok()
+            assert drain(ch).contains("overflow")
+            assert (try std.sys.Fs.rename("$dir/away", root)).is_ok()
+            assert drain(ch).contains("overflow")
+            assert (try std.sys.Fs.write("$root/a.txt", b"moved back")).is_ok()
+            assert until(ch, "$root/a.txt") != "nothing"
+
+            assert (try std.sys.Fs.remove_tree(root)).is_ok()
+            let _ = drain(ch)
+            assert (try std.sys.Fs.create_dir(root)).is_ok()
+            assert drain(ch).contains("overflow")
+            assert (try std.sys.Fs.write("$root/b.txt", b"made again")).is_ok()
+            assert until(ch, "$root/b.txt") != "nothing"
+        }?
+    }
+}
+
+priv fn put(path: str, d: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, d)?
+}

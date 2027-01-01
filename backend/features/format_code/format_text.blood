@@ -1,0 +1,62 @@
+/// Answers `format.text`: the formatted text, or why there is none.
+namespace format_code
+
+pub fn formatted(params_json: str, env: Vec<(str, str)>) -> str needs { std.sys.Fs, std.sys.Process } fails { messages.Fail } {
+    std.json.encode(format_text(messages.text_in_editor(params_json)?, env))
+}
+
+@derive(std.Json) priv struct Formatted { @std.Json(omit_empty) text: Option<str>, @std.Json(omit_empty) tool: Option<str>, @std.Json(omit_empty) error: Option<str> }
+priv const PRETTIER: str = "javascript jsx typescript tsx css scss html json markdown yaml vue"
+
+/// The formatted text; nothing when it is fine as it is or no formatter is there. A text with a mistake in it can't
+/// be formatted, and then `error` says why.
+priv fn format_text(p: messages.TextInEditor, env: [(str, str)]) -> Formatted needs { std.sys.Fs, std.sys.Process } {
+    let nothing = Formatted { text: .None, tool: .None, error: .None }
+    if p.text.trim().is_empty() { return nothing }
+    let names: Vec<str> = match p.language {
+        "python" => ["ruff", "black"], "go" => ["gofmt"], "rust" => ["rustfmt"], "swift" => ["swift-format", "swift"], "shell" => ["shfmt"],
+        "zig" => ["zig"], "dart" => ["dart"], "lua" => ["stylua"], "c" | "cpp" | "c-header" | "objc" => ["clang-format"],
+        l => if text_helpers.has_word(PRETTIER, l) { ["prettier"] } else { [] },
+    }
+    for name in names {
+        let .Some(at) = programs.tool_at(name, p.language, env) else { continue }
+        let path = p.path.clone()
+        let rest: Vec<str> = match name {
+            "ruff" => ["format", "--no-cache", "--stdin-filename", path, "-"]
+            "black" => ["--quiet", "--stdin-filename", path, "-"]
+            "rustfmt" => ["--edition", programs.rust_edition(path), "--color", "never"]
+            "swift-format" => ["format", "--assume-filename", path, "-"]
+            "swift" => ["format", "format", "--assume-filename", path, "-"]
+            "shfmt" => ["-filename", path]
+            "zig" => ["fmt", "--stdin"]
+            "dart" => ["format"]
+            "stylua" => ["--stdin-filepath", path, "-"]
+            "clang-format" => {
+                // Without the project's own rules it would turn every file into LLVM's style.
+                if programs.find_up(path, ".clang-format") is .None && programs.find_up(path, "_clang-format") is .None { return nothing }
+                ["--assume-filename=$path"]
+            }
+            "prettier" => {
+                if runs_code(path) { return Formatted { text: .None, tool: .Some("prettier"), error: .Some("This project's Prettier settings contain code, which Monolith doesn't run.") } }
+                ["--stdin-filepath", path]
+            }
+            _ => []
+        }
+        let argv: Vec<str> = [at]
+        for r in rest { argv.push(r.clone()) }
+        let .Some(said) = programs.run_tool(argv, text_helpers.parent(p.path), p.text, env) else { return Formatted { text: .None, tool: .Some(name.clone()), error: .Some("$name didn't answer.") } }
+        let good = said.status is .Code(0) && !said.stdout.trim().is_empty()
+        if !good { return Formatted { text: .None, tool: .Some(name.clone()), error: .Some(first_words(said.stderr, name)) } }
+        let text = said.stdout.replace("\r\n", "\n")
+        return Formatted { text: if text == p.text { .None } else { .Some(text) }, tool: .Some(name.clone()), error: .None }
+    }
+    nothing
+}
+
+priv fn first_words(said: str, name: str) -> str {
+    for line in said.split("\n") {
+        let s = line.trim()
+        if !s.is_empty() { return s[0..s.floor_char_boundary(std.num.min(s.len(), 300))].clone() }
+    }
+    "$name couldn't format this."
+}

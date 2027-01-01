@@ -1,0 +1,20 @@
+/// Finds a program in an environment's PATH.
+namespace shell_environment
+
+/// Where `name` is on the `PATH` in `env`.
+pub fn find_program(env: [(str, str)], name: str) -> Option<str> needs { std.sys.Fs } {
+    for dir in (env_value(env, "PATH") ?? "").split(":") {
+        let path = "$dir/$name"
+        if dir.starts_with("/") && is_program(path) { return .Some(path) }
+    }
+    .None
+}
+
+/// Follows links: Homebrew, npm and Claude Code's installer all put links on the PATH.
+pub fn is_program(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    try {
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        st.kind is .File && (st.mode & 0o111) != 0
+    } catch { std.sys.IoError { .. } => false }
+}

@@ -1,0 +1,119 @@
+/// A save by Monolith reaches the watcher as one change.
+namespace program
+
+priv const PATIENCE: u64 = 5_000_000_000
+@derive(std.Json) priv struct Line { event: str, params: folder_watch.Changed }
+
+/// The next event, or `.None` if there is none in `wait` nanoseconds.
+priv fn next(ch: std.sync.Channel<str>, wait: u64) -> Option<folder_watch.Changed> {
+    let line = ch.recv_timeout(wait) catch { _ => return .None }
+    let got = std.json.decode<Line>(line) catch { _ => return .None }
+    assert got.event == "fs.changed"
+    .Some(got.params)
+}
+
+/// Reads events until there is none for a while, and returns every path in them.
+/// macOS may still report what happened just before the watching began.
+priv fn drain(ch: std.sync.Channel<str>) -> Vec<str> {
+    let paths: Vec<str> = []
+    while next(ch, 700_000_000) is .Some(e) {
+        if e.overflow { paths.push("overflow") }
+        for c in e.changes { paths.push("${c.kind} ${c.path}") }
+    }
+    paths
+}
+
+/// Reads events until `path` is reported, and returns its kind.
+priv fn until(ch: std.sync.Channel<str>, path: str) -> str {
+    while next(ch, PATIENCE) is .Some(e) {
+        for c in e.changes {
+            if c.path == path { return c.kind.clone() }
+        }
+    }
+    "nothing"
+}
+
+/// Runs `body` while `root` is watched, then checks that the watcher stops at once.
+@inline priv fn watching(root: str, body: |std.sync.Channel<str>| -> () from { body })
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, files.AttributeSys } fails { messages.Fail }
+{
+    let w = folder_watch.Watcher.new()
+    let ch = std.sync.Channel.new<str>(0)
+    let ready = std.sync.WaitFlag.new()
+    scope {
+        let task = fork {
+            let out = ch.sink()
+            defer std.sync.Sink.release(move out)
+            folder_watch.watch(root, w, ready, out)?
+        }
+        assert ready.wait_timeout(PATIENCE)
+        body(ch)
+        let at = std.sys.Clock.now()
+        w.stop()
+        let r = std.tasks.Task.join(move task)
+        assert r.is_ok()
+        assert std.sys.Clock.now() - at < 1_000_000_000
+    }
+    std.sync.Channel.release(move ch)
+    std.sync.WaitFlag.close(move ready)
+    folder_watch.Watcher.free(move w)
+}
+
+test "changes are reported, a save as one update" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, files.AttributeSys } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = folder_rules.resolve_root(t.path())?
+        std.sys.Fs.make_dir_all("$root/sub")?
+        put_bytes("$root/sub/a.txt", b"a")?
+        let s = files.State.new()
+        defer files.State.free(move s)
+        watching(root) { ch =>
+            let _ = drain(ch)
+            let _ = write_at(s, root, "$root/sub/a.txt", "b", "")
+            let e = next(ch, PATIENCE)
+            assert e is .Some
+            if e is .Some(got) {
+                assert !got.overflow
+                assert got.changes.len() == 1
+                assert got.changes[0].path == "$root/sub/a.txt"
+                assert got.changes[0].kind != "delete"
+            }
+            assert next(ch, 700_000_000) is .None
+            let _ = ask(s, root, "file.create", "{\"path\":\"$root/sub/né w.txt\"}")
+            assert until(ch, "$root/sub/né w.txt") == "create"
+            let _ = move_to(s, root, "$root/sub/a.txt", "$root/b.txt")
+            assert until(ch, "$root/b.txt") != "nothing"
+            // A new folder is watched too. What was in it from the start isn't always listed.
+            let _ = ask(s, root, "file.create", "{\"path\":\"$root/x/y/z\"}")
+            assert until(ch, "$root/x") == "create"
+            let _ = drain(ch)
+            let _ = try put_bytes("$root/x/y/z", b"more")
+            assert until(ch, "$root/x/y/z") == "update"
+            let _ = try std.sys.Fs.remove("$root/x/y/z")
+            assert until(ch, "$root/x/y/z") == "delete"
+        }?
+    }
+}
+
+priv fn put_bytes(path: str, d: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, d)?
+}
+
+priv fn plain(_path: str, first: str) -> str { if first.starts_with("#!") { "script" } else { "plain" } }
+
+/// The answer, or the error code.
+priv fn ask(s: files.State, root: str, method: str, params: str) -> str needs { std.sys.Fs, std.os.Libc, files.AttributeSys } {
+    files.handle(method, params, .Some(root.clone()), s, plain) catch { messages.Fail { code, .. } => code }
+}
+
+/// `more`: further fields, starting with a comma.
+priv fn write_at(s: files.State, root: str, path: str, text: str, more: str) -> str needs { std.sys.Fs, std.os.Libc, files.AttributeSys } {
+    ask(s, root, "file.write", "{\"path\":${messages.quote(path)},\"text\":${messages.quote(text)}$more}")
+}
+
+priv fn move_to(s: files.State, root: str, from: str, to: str) -> str needs { std.sys.Fs, std.os.Libc, files.AttributeSys } {
+    ask(s, root, "file.rename", "{\"from\":${messages.quote(from)},\"to\":${messages.quote(to)}}")
+}

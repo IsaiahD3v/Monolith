@@ -1,0 +1,16 @@
+/// The agents Monolith knows, and how each is started and installed. Add an agent here.
+namespace agents
+
+priv struct Agent { id: str, name: str, command: Vec<str>, install_hint: str }
+
+priv fn agents() -> Vec<Agent> {
+    [
+        Agent { id: "claude", name: "Claude Code", command: ["claude"], install_hint: "curl -fsSL https://claude.ai/install.sh | bash" },
+        Agent { id: "codex", name: "Codex", command: ["codex"], install_hint: "npm install -g @openai/codex" },
+        Agent { id: "opencode", name: "OpenCode", command: ["opencode"], install_hint: "brew install opencode" },
+        Agent { id: "gemini", name: "Gemini CLI", command: ["gemini"], install_hint: "npm install -g @google/gemini-cli" },
+        Agent { id: "aider", name: "Aider", command: ["aider"], install_hint: "python3 -m pip install aider-install && aider-install" },
+        Agent { id: "cursor", name: "Cursor CLI", command: ["cursor-agent"], install_hint: "https://cursor.com/docs/cli/installation" },
+        Agent { id: "goose", name: "Goose", command: ["goose", "session"], install_hint: "brew install block-goose-cli" },
+    ]
+}

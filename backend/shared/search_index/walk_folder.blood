@@ -1,0 +1,22 @@
+/// Goes through the files of a folder in a fixed order, without the ignored ones.
+namespace search_index
+
+/// Every file under `root` that isn't ignored, in order. Hidden files count; `.git` and
+/// `node_modules` never do. Links aren't followed.
+pub fn walk_of(root: str, env: [(str, str)]) -> walk.Walk needs { std.sys.Fs } {
+    let opts = walk.Options.from_strs([root.clone()])
+    opts.hidden = true
+    opts.gitignore = .ForceRepo
+    opts.excludes = [walk.Glob.parse("node_modules"), walk.Glob.parse(".DS_Store")]
+    opts.global_ignore = walk.resolve_global_ignore(text_helpers.env_value(env, "HOME"), text_helpers.env_value(env, "XDG_CONFIG_HOME"))
+    walk.Walk.new(move opts)
+}
+
+/// The next file of `w`, as a path relative to the root.
+pub fn next_file(mut w: walk.Walk) -> Option<str> needs { std.sys.Fs } {
+    while w.next() is .Some(entry) {
+        if !(entry.kind is .File) { continue }
+        return .Some(entry.rel.to_str() ?? { continue })
+    }
+    .None
+}

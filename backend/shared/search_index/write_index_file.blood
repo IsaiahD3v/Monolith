@@ -1,0 +1,145 @@
+/// Reads all files of a folder and writes what is in them into an index file.
+namespace search_index
+
+/// What was read of up to 64 files: for each its stamp and how many buckets it has, and all buckets.
+priv struct Read { stamps: Vec<u64>, counts: Vec<u32>, buckets: Vec<u32> }
+
+priv fn write_index(root: str, files: [str], path: str) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    // Only for its owner: it tells what is in private files.
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    // A file that changed just now may change again without a new time.
+    let recent = std.sys.Fs.stat_fd(fd)?.modified.ns - 2000000000
+    let table = std.bytes.Bytes.new()
+    let names = std.bytes.Bytes.new()
+    let written: u64 = 0
+    let at: u64 = 0
+    while at < files.len() {
+        let end = std.num.min(at + GROUP, files.len())
+        let starts: Vec<u64> = []
+        for i in 0..(end - at + 63) / 64 { starts.push(at + i * 64) }
+        let parts = std.tasks.par_map_dynamic<u64, Read>(starts.view_of(), 1, { from => read_some(root, files[from..std.num.min(from + 64, end)], recent) })
+        let n = at
+        for p in parts { for s in p.stamps {
+            names.push_u64_le(s)
+            names.push_u16_le(files[n].len().to_u16())
+            names.push_str(files[n])
+            n += 1
+        } }
+        table.push_u64_le(written)
+        let segment = segment_of(parts)
+        std.sys.Fs.write_all(fd, segment.view_of())?
+        written += segment.len()
+        at = end
+    }
+    table.push_bytes(names.view_of())
+    table.push_u32_le(std.hash.crc32c(table.view_of()))
+    std.sys.Fs.write_all(fd, table.view_of())?
+    let footer = std.bytes.Bytes.with_capacity(FOOTER)
+    footer.push_u64_le(MAGIC)
+    footer.push_u64_le(files.len())
+    footer.push_u64_le(written)
+    footer.push_u64_le(table.len())
+    footer.push_u64_le(std.hash.xxh64(root, 0))
+    footer.push_u32_le(0)
+    footer.push_u32_le(std.hash.crc32c(footer.view_of()))
+    std.sys.Fs.write_all(fd, footer.view_of())?
+}
+
+/// Reads up to 64 files and notes which buckets each has.
+priv fn read_some(root: str, rels: [str], recent: i64) -> Read needs { std.sys.Fs } {
+    let out = Read { stamps: [], counts: [], buckets: [] }
+    let data = std.bytes.Bytes.with_capacity(PIECE)
+    let seen: Vec<u64> = std.Vec.filled(BUCKETS / 64, 0)
+    for rel in rels {
+        let path = "$root/$rel"
+        let same: u64 = 0
+        if (try std.sys.Fs.lstat(path)).ok() is .Some(st) {
+            if st.modified.ns < recent && st.changed.ns < recent { same = stamp(st) }
+        }
+        let first = out.buckets.len()
+        each_piece(path, mut data, { b, _ =>
+            // Two signs outside ASCII match `s` and `k` when case is ignored. Files with one are always searched.
+            if std.bytes.find(b, 0, b.len(), b"\xc5\xbf") < b.len() || std.bytes.find(b, 0, b.len(), b"\xe2\x84\xaa") < b.len() { same = 0 }
+            note_buckets(b, mut seen, mut out.buckets)
+            true
+        }) catch { std.sys.IoError { .. } => { same = 0 } }
+        for b in out.buckets.view_of()[first..out.buckets.len()] { seen[b.to_u64() >> 6] = 0 }
+        out.stamps.push(same)
+        out.counts.push((out.buckets.len() - first).to_u32())
+    }
+    out
+}
+
+priv fn note_buckets(b: [u8], mut seen: Vec<u64>, mut out: Vec<u32>) {
+    if b.len() < 3 { return }
+    let gram = folded(b[0]) << 8 | folded(b[1]) << 16
+    for i in 2..b.len() {
+        gram = gram >> 8 | folded(b[i]) << 16
+        let k = bucket_of(gram)
+        let bit = 1 << (k & 63)
+        let word = seen[k >> 6]
+        if word & bit == 0 {
+            seen[k >> 6] = word | bit
+            out.push(k.to_u32())
+        }
+    }
+}
+
+/// The lists of up to GROUP files.
+priv fn segment_of(parts: [Read]) -> std.bytes.Bytes {
+    // Counting sort: where each bucket's files start in `posts`.
+    let starts: Vec<u32> = std.Vec.filled(BUCKETS + 1, 0)
+    for p in parts { for k in p.buckets { starts[k.to_u64() + 1] += 1 } }
+    for k in 0..BUCKETS { starts[k + 1] += starts[k] }
+    let posts: Vec<u16> = std.Vec.filled(starts[BUCKETS].to_u64(), 0)
+    let next = starts.clone()
+    let file: u16 = 0
+    for p in parts {
+        let at: u64 = 0
+        for n in p.counts {
+            for k in p.buckets.view_of()[at..at + n.to_u64()] {
+                posts[next[k.to_u64()].to_u64()] = file
+                next[k.to_u64()] += 1
+            }
+            at += n.to_u64()
+            file += 1
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(posts.len() + BUCKETS * 2)
+    out.resize((PAGES + 1) * 4 + 4, 0)
+    let list = std.bytes.Bytes.new()
+    for page in 0..PAGES {
+        let base = out.len()
+        out.put_u32_le(page * 4, base.to_u32())
+        out.resize(base + (LISTS + 1) * 2, 0)
+        for i in 0..LISTS {
+            let k = page * LISTS + i
+            list.clear()
+            push_list(posts.view_of()[starts[k].to_u64()..starts[k + 1].to_u64()], mut list)
+            out.push_bytes(list.view_of())
+            out.put_u16_le(base + (i + 1) * 2, (out.len() - base).to_u16())
+        }
+        out.put_u16_le(base, ((LISTS + 1) * 2).to_u16())
+        out.push_u32_le(std.hash.crc32c(out.view_of()[base..out.len()]))
+    }
+    out.put_u32_le(PAGES * 4, out.len().to_u32())
+    out.put_u32_le((PAGES + 1) * 4, std.hash.crc32c(out.view_of()[0..(PAGES + 1) * 4]))
+    out.resize((out.len() + 16383) / 16384 * 16384, 0)
+    out
+}
+
+/// `files`, in order, as deltas in LEB128 or as bits. A list of deltas is always shorter than BITS.
+priv fn push_list(files: [u16], mut out: std.bytes.Bytes) {
+    let last: u64 = 0
+    for f in files {
+        let d = f.to_u64() - last
+        last = f.to_u64()
+        if d >= 128 { out.push_byte((d & 127 | 128).to_u8()) ; d >>= 7 }
+        out.push_byte(d.to_u8())
+    }
+    if out.len() < BITS { return }
+    out.clear()
+    out.resize(BITS, 0)
+    for f in files { let i = f.to_u64(); out.set(i >> 3, out.byte(i >> 3) | (1 << (i & 7)).to_u8()) }
+}

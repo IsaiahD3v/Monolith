@@ -1,0 +1,24 @@
+/// Answers `lang.detect`: a file's language, how it would be run, and what is missing for that.
+namespace run_code
+
+pub fn detected(params_json: str, env: Vec<(str, str)>) -> str needs { std.sys.Fs } fails { messages.Fail } {
+    std.json.encode<Detected>(detect(messages.decode<DetectParams>(params_json)?, env))
+}
+
+@derive(std.Json) priv struct DetectParams { path: str, first_line: Option<str> }
+
+@derive(std.Json) priv struct Detected {
+    language: str, name: str, runnable: bool,
+    @std.Json(omit_empty) runner: Option<str>, @std.Json(omit_empty) missing: Option<str>, @std.Json(omit_empty) install: Option<str>,
+}
+
+priv fn detect(p: DetectParams, env: [(str, str)]) -> Detected needs { std.sys.Fs } {
+    let first = if p.first_line is .Some(line) { line.clone() } else { programs.first_line_of(p.path) }
+    let l = languages.language_of(p.path, first)
+    let (runnable, runner, missing, install): (bool, Option<str>, Option<str>, Option<str>) = match way_of(p.path, first, env) {
+        .No => (false, Option.None, Option.None, Option.None),
+        .Missing { tool, get } => (true, Option.None, Option.Some(tool.clone()), Option.Some(get.clone())),
+        .Direct { label, .. } | .Build { label, .. } => (true, Option.Some(label.clone()), Option.None, Option.None),
+    }
+    Detected { language: l.id, name: l.name, runnable, runner, missing, install }
+}

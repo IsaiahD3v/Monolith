@@ -1,0 +1,11 @@
+/// Languages that share their code, such as JavaScript and TypeScript.
+namespace languages
+
+/// Languages that share their code.
+pub fn family_of(language: str) -> str {
+    match language {
+        "typescript" | "tsx" | "javascript" | "jsx" => "js",
+        "c" | "cpp" | "c-header" | "objc" => "c",
+        _ => language.clone(),
+    }
+}

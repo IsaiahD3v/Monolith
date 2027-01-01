@@ -1,0 +1,13 @@
+/// Mistakes in the code while it is written. Works on the text in the editor, and no tool stays in memory between
+/// two questions, unlike a language server.
+Package {
+    name: "code_checks"
+    caps: [.Fs, .Process]
+    deps: [
+        Dep { name: "messages", caps: [] }
+        Dep { name: "text_helpers", caps: [] }
+        Dep { name: "languages", caps: [] }
+        Dep { name: "programs", caps: [.Fs, .Process] }
+        Dep { name: "syntax", source: .Blood }
+    ]
+}

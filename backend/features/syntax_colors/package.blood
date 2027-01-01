@@ -1,0 +1,11 @@
+/// The colours of code.
+Package {
+    name: "syntax_colors"
+    caps: []
+    deps: [
+        Dep { name: "messages", caps: [] }
+        Dep { name: "text_helpers", caps: [] }
+        Dep { name: "languages", caps: [] }
+        Dep { name: "syntax", source: .Blood }
+    ]
+}

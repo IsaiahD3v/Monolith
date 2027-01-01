@@ -1,0 +1,13 @@
+/// Reads and sets one value of an environment.
+namespace shell_environment
+
+/// The value of `name` in `env`.
+pub fn env_value(env: [(str, str)], name: str) -> Option<str> {
+    for e in env { if e.0 == name { return .Some(e.1.clone()) } }
+    .None
+}
+
+pub fn set_env(mut env: Vec<(str, str)>, name: str, value: str) {
+    env.retain { e => e.0 != name }
+    env.push((name.clone(), value.clone()))
+}

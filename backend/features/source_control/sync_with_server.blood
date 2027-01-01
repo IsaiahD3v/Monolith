@@ -1,0 +1,36 @@
+/// Answers `git.sync`: looks for news, pulls or pushes. Only for a click of the user.
+namespace source_control
+
+/// `action` is `fetch`, `pull` or `push`.
+@derive(std.Json) priv struct Sync { action: str }
+
+priv fn sync(g: Git, p: Sync) needs { std.sys.Fs, std.sys.Process } fails { messages.Fail } {
+    let args: Vec<str> = []
+    for a in as_signed_in(g) { args.push(a.clone()) }
+    match p.action {
+        "fetch" => args.push("fetch")
+        // A folder that was put together with a repository has a beginning of its own.
+        "pull" => for a in ["pull", "--no-rebase", "--no-edit", "--allow-unrelated-histories"] { args.push(a.clone()) }
+        "push" => {
+            args.push("push")
+            // The first time, the branch gets its place on the server.
+            if g.look(["rev-parse", "--quiet", "--verify", "@{upstream}"], 128)?.trim().is_empty() {
+                args.push("--set-upstream")
+                args.push(server(g)?)
+                args.push("HEAD")
+            }
+        }
+        _ => fail messages.Fail.bad_request("action must be fetch, pull or push")
+    }
+    let _ = g.change(args, "")?
+}
+
+priv fn server(g: Git) -> str needs { std.sys.Process } fails { messages.Fail } {
+    let first = ""
+    for name in g.look(["remote"])?.split("\n") {
+        if name == "origin" { return name.clone() }
+        if first.is_empty() { first = name.clone() }
+    }
+    if first.is_empty() || is_option(first) { fail messages.Fail.not_found("This repository has no server to push to yet") }
+    first
+}

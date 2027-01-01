@@ -1,0 +1,90 @@
+/// Carries out one command.
+namespace terminals
+
+priv fn obey(mut s: State, move cmd: Cmd, out: std.sync.Sink<str>, spare: std.sync.Channel<str>, now: u64) needs {
+    pty.PtySys, std.os.Libc, std.sys.ProcSys, std.sys.Poll, std.sys.Fs
+} {
+    match move cmd {
+        .Open { id, what } => {
+            if s.env.is_none() { s.waiting.push((id, move what)) } else { open(mut s, id, what, out, now) }
+        }
+        .Env { env } => {
+            s.env = .Some(move env)
+            let waiting = std.mem.take(mut s.waiting)
+            for w in waiting { open(mut s, w.0, w.1, out, now) }
+        }
+        .List { id } => say(out, messages.ok_line(id, list_json(s)))
+        .Shutdown => {
+            s.stopping = true
+            s.stop_by = now + 2 * SHUTDOWN_NS
+            for w in s.waiting { say(out, messages.err_line(.Some(w.0), messages.Fail.io("the core is shutting down"))) }
+            s.waiting.clear()
+            for i in 0..s.live.len_linear() { hang_up(mut s, i, now, now + SHUTDOWN_NS) }
+            for x in mut s.strays { x.kill_at = std.num.min(x.kill_at, now + SHUTDOWN_NS) }
+        }
+        .Close { id, term_id } => {
+            if known(s, term_id, id, out) {
+                if find(s, term_id) is .Some(i) { hang_up(mut s, i, now, now + KILL_AFTER_NS) }
+                if find_info(s, term_id) is .Some(i) { let _ = s.infos.try_remove(i) }
+                answer(out, spare, id)
+            }
+        }
+        .Input { id, term_id, data } => {
+            if !known(s, term_id, id, out) { return }
+            if find(s, term_id) is .Some(i) {
+                queue_input(mut s.live[i], data) catch {
+                    messages.Fail { code, message } => {
+                        say(out, messages.err_line(.Some(id), messages.Fail { code, message }))
+                        return
+                    }
+                }
+                write_input(mut s.live[i])
+                rewatch(mut s.poller, mut s.live[i])
+                stir(mut s, now)
+            }
+            answer(out, spare, id)
+        }
+        .Resize { id, term_id, cols, rows } => {
+            if !known(s, term_id, id, out) { return }
+            if find(s, term_id) is .Some(i) {
+                // Output made for the old size goes first.
+                flush(mut s.live[i], mut s.buffers, out, spare, now)
+                s.live[i].pty.resize(size(cols, rows)) catch { std.sys.IoError { .. } => () }
+            }
+            answer(out, spare, id)
+        }
+        .Ack { id, term_id, bytes } => {
+            if !known(s, term_id, id, out) { return }
+            if find(s, term_id) is .Some(i) {
+                let left = s.live[i].unacked - std.num.min(bytes, s.live[i].unacked)
+                s.live[i].unacked = left
+                if s.live[i].paused && left < RESUME_BELOW {
+                    s.live[i].paused = false
+                    s.live[i].data_at = now
+                    rewatch(mut s.poller, mut s.live[i])
+                }
+            }
+            answer(out, spare, id)
+        }
+        .Signal { id, term_id, signal } => {
+            if !known(s, term_id, id, out) { return }
+            if find(s, term_id) is .Some(i) {
+                if signal is .Interrupt && !s.live[i].run {
+                    // As if Ctrl-C was typed: a real signal would also reach the shell's background jobs.
+                    s.live[i].input.clear()
+                    s.live[i].input.push_byte(3)
+                    write_input(mut s.live[i])
+                    rewatch(mut s.poller, mut s.live[i])
+                } else {
+                    s.live[i].pty.signal(signal) catch { std.sys.IoError { .. } => () }
+                }
+                stir(mut s, now)
+            }
+            answer(out, spare, id)
+        }
+    }
+}
+
+priv fn size(cols: u64, rows: u64) -> pty.WinSize {
+    pty.WinSize.new(std.num.clamp(rows, 1, 9999).to_u16(), std.num.clamp(cols, 1, 9999).to_u16())
+}

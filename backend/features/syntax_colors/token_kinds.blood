@@ -1,0 +1,24 @@
+/// The kinds of token the app has colours for.
+namespace syntax_colors
+
+/// The contract's number for a tone; 0 is plain text. The lexer calls every ordinary name a variable,
+/// which is plain text to a reader, so only `$names` count.
+priv fn kind_of(tone: syntax.Tone, first: u8) -> u64 {
+    match tone {
+        .Plain | .Space => 0,
+        .Keyword => if first == '@' { 9 } else { 1 },
+        .StringLit => 2,
+        .Number => 3,
+        .Comment => 4,
+        .Type => 5,
+        .Function => 6,
+        .Operator => 7,
+        .Constant => 8,
+        .Info => 9,
+        .Property | .Parameter => 10,
+        .Variable => if first == '$' { 10 } else { 0 },
+        .Punctuation => 11,
+        .Addition => 12,
+        .Deletion => 13,
+    }
+}

@@ -1,0 +1,56 @@
+/// Goes through a text line by line and notes what each part is.
+namespace syntax_colors
+
+/// Lines longer than this (minified code) are read, to keep strings and comments right after them,
+/// but get no colours: nobody reads them and they would make hundreds of thousands of tokens.
+priv const MAX_LINE: u64 = 20000
+
+/// The coloured pieces of `text` as `start,length,kind,...` in UTF-16 units. `out` ends in `[`.
+priv fn push_tokens(lexer_name: str, text: str, mut out: std.bytes.Bytes) {
+    if lexer_name.is_empty() { return }
+    let lexer = syntax.start(lexer_name)
+    let spans: Vec<syntax.Span> = []
+    let b: [u8] = text
+    // Where the line starts, in bytes and in UTF-16 units.
+    let at: u64 = 0
+    let at16: u64 = 0
+    while at < b.len() {
+        let nl = b.find_byte(at, b.len(), '\n')
+        let end = if nl > at && b[nl - 1] == '\r' { nl - 1 } else { nl }
+        let line: view str = text[at..end]
+        syntax.lex_line(mut lexer, line, mut spans)
+        let len16 = text_helpers.utf16_len(b[at..end])
+        if end - at <= MAX_LINE { push_line(b[at..end], spans.view_of(), at16, len16 == end - at, mut out) }
+        at16 += len16 + (nl - end) + 1
+        at = nl + 1
+    }
+}
+
+priv fn push_line(line: [u8], spans: [syntax.Span], base: u64, ascii: bool, mut out: std.bytes.Bytes) {
+    // The piece being built: neighbours of one kind become one token.
+    let start: u64 = 0
+    let end: u64 = 0
+    let kind: u64 = 0
+    let at16: u64 = base
+    for s in spans {
+        let from = at16
+        at16 += if ascii { s.end - s.start } else { text_helpers.utf16_len(line[s.start..s.end]) }
+        let k = kind_of(s.tone, line[s.start])
+        if k == kind && kind != 0 { end = at16; continue }
+        push_token(start, end, kind, mut out)
+        start = from
+        end = at16
+        kind = k
+    }
+    push_token(start, end, kind, mut out)
+}
+
+priv fn push_token(start: u64, end: u64, kind: u64, mut out: std.bytes.Bytes) {
+    if kind == 0 { return }
+    if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+    out.push_u64(start)
+    out.push_byte(',')
+    out.push_u64(end - start)
+    out.push_byte(',')
+    out.push_u64(kind)
+}

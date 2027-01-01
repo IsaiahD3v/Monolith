@@ -1,0 +1,113 @@
+/// Turns what a tool said into mistakes with a place.
+namespace code_checks
+
+/// How a tool words a mistake.
+@derive(Copy, Eq) priv enum Wording {
+    /// `where:LINE:COLUMN: message`, with columns in bytes.
+    Bytes
+    /// The same, with columns in characters.
+    Chars
+    /// `where:LINE: message` or `where: line LINE: message`.
+    Line
+    /// `message in Standard input code on line LINE`.
+    Php
+    /// `error: message`, then ` --> <stdin>:LINE:COLUMN`.
+    Rust
+    /// `[stdin]:LINE`, the line, carets below the place, and later `SyntaxError: message`.
+    Node
+}
+
+priv fn problems_of(wording: str, said: str, path: str, text: str) -> Vec<Problem> {
+    problems_in(match wording { "bytes" => .Bytes, "chars" => .Chars, "line" => .Line, "php" => .Php, "rust" => .Rust, _ => .Node }, said, path, text)
+}
+
+priv fn problems_in(wording: Wording, said: str, path: str, text: str) -> Vec<Problem> {
+    let out: Vec<Problem> = []
+    let source: Vec<str> = []
+    for l in text.split("\n") { source.push(l.clone()) }
+    let lines = said.split("\n")
+    let message = ""
+    for i in 0..lines.len() {
+        if out.len() >= MAX_PROBLEMS { break }
+        let line = lines[i].trim().clone()
+        match wording {
+            .Bytes | .Chars => {
+                // "PLACE:LINE:COLUMN: ..."
+                let rest = after_place(line, path) ?? { continue }
+                let (row, more) = number(rest) ?? { continue }
+                let (column, told) = number(more) ?? { continue }
+                // Without its headers, everything a C file uses looks unknown.
+                if told.contains("file not found") { break }
+                if told.starts_with("note:") { continue }
+                let severity = if told.starts_with("warning:") { "warning" } else if told.starts_with("F") && !told.starts_with("F82") { "warning" } else { "error" }
+                push_place(mut out, source, row, column, wording == .Bytes, severity, plain_message(told))
+            },
+            .Line => {
+                let rest = after_place(line, path) ?? { continue }
+                if rest.starts_with(" line ") { rest = rest[6..rest.len()].clone() }
+                let (row, told) = number(rest) ?? { continue }
+                if told.starts_with("warning:") { continue }
+                push_row(mut out, source, row, plain_message(told))
+            },
+            .Php => {
+                let mark = " in Standard input code on line "
+                let parts = line.split(mark)
+                if parts.len() != 2 || out.len() > 0 { continue }
+                let (row, _) = number("${parts[1]}:") ?? { continue }
+                push_row(mut out, source, row, parts[0].replace("PHP ", "").replace("Parse error:", "").replace("Fatal error:", "").trim().clone())
+            },
+            .Rust => {
+                if line.starts_with("error") && line.contains(": ") {
+                    message = line[std.bytes.find(line, 0, line.len(), b": ") + 2..line.len()].clone()
+                } else if line.starts_with("--> <stdin>:") && !message.is_empty() {
+                    let (row, more) = number(line[12..line.len()].clone()) ?? { continue }
+                    let (column, _) = number("$more:") ?? { continue }
+                    push_place(mut out, source, row, column, false, "error", message)
+                    message = ""
+                }
+            },
+            .Node => {
+                if !line.starts_with("[stdin]:") { continue }
+                let (row, _) = number("${line[8..line.len()].clone()}:") ?? { continue }
+                let column: u64 = 0
+                if i + 2 < lines.len() && lines[i + 2].trim().starts_with("^") { column = lines[i + 2].len() - lines[i + 2].trim_start().len() + 1 }
+                let told = ""
+                for l in lines { if told.is_empty() && l.starts_with("SyntaxError: ") { told = l[13..l.len()].clone() } }
+                if told.is_empty() { break }
+                if column == 0 { push_row(mut out, source, row, told) } else { push_place(mut out, source, row, column, false, "error", told) }
+                break
+            },
+        }
+    }
+    out
+}
+
+/// What follows the name a tool gave its input.
+priv fn after_place(line: str, path: str) -> Option<str> {
+    for place in ["<stdin>", "<standard input>", "-", "bash", "zsh", "/bin/bash", "/bin/zsh", "/usr/bin/bash", path.clone(), text_helpers.base_name(path).to_owned()] {
+        if line.starts_with(place) && line.len() > place.len() && line.byte(place.len()) == ':' { return .Some(line[place.len() + 1..line.len()].clone()) }
+    }
+    .None
+}
+
+/// "12" and " rest" for "12: rest".
+priv fn number(s: str) -> Option<(u64, str)> {
+    let b: [u8] = s
+    let i: u64 = 0
+    let n: u64 = 0
+    while i < b.len() && i < 9 && b[i] >= '0' && b[i] <= '9' { n = n * 10 + (b[i] - '0').to_u64(); i += 1 }
+    if i == 0 || i >= b.len() || b[i] != ':' { return .None }
+    let rest = s[i + 1..s.len()]
+    .Some((n, if rest.starts_with(" ") { rest.trim().clone() } else { rest.clone() }))
+}
+
+/// Without "error:" and without ruff's code and its mark for what it could mend.
+priv fn plain_message(told: str) -> str {
+    let s = told.clone()
+    for head in ["fatal error:", "error:", "warning:", "invalid-syntax:"] { if s.starts_with(head) { s = s[head.len()..s.len()].trim().clone() } }
+    let b: [u8] = s
+    let i: u64 = 1
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' { i += 1 }
+    if i >= 4 && i < b.len() && b[0] >= 'A' && b[0] <= 'Z' && b[i] == ' ' { return s[i + 1..s.len()].clone().replace("[*] ", "") }
+    s
+}

@@ -1,0 +1,60 @@
+/// Reads what a program writes and sends it to the app, in order and never more than the app can take.
+namespace terminals
+
+/// Reads what there is, up to one event's worth, so that no terminal starves the others.
+priv fn read_output(mut t: Live, mut buffers: Vec<std.bytes.Bytes>, out: std.sync.Sink<str>, spare: std.sync.Channel<str>, now: u64) needs { pty.PtySys, std.os.Libc } {
+    if t.out.cap() == 0 { t.out = buffers.pop() ?? std.bytes.Bytes.with_capacity(READ_BUFFER) }
+    while !t.eof && t.out.len() < MAX_EVENT {
+        let more = try { t.pty.read_some(mut t.out)? > 0 } catch {
+            std.sys.IoError { kind, .. } => {
+                // Anything but "nothing now" means the terminal is gone.
+                if !(kind is .WouldBlock) { t.eof = true }
+                false
+            }
+        }
+        if t.pty.is_eof() { t.eof = true }
+        if !more { break }
+    }
+    if t.closing { t.out.clear() }
+    if t.out.is_empty() { give_back(mut t, mut buffers); return }
+    t.data_at = now
+    // A quiet terminal answers at once, so an echo is never held back.
+    t.due = t.sent_at + BATCH_NS
+    if now >= t.due || t.out.len() >= MAX_EVENT { flush(mut t, mut buffers, out, spare, now) }
+    if t.unacked + t.out.len() > PAUSE_ABOVE { t.paused = true }
+}
+
+priv fn flush(mut t: Live, mut buffers: Vec<std.bytes.Bytes>, out: std.sync.Sink<str>, spare: std.sync.Channel<str>, now: u64) {
+    if t.out.is_empty() { return }
+    let at: u64 = 0
+    while at < t.out.len() {
+        let end = std.num.min(at + MAX_EVENT, t.out.len())
+        t.seq += 1
+        let line = blank(spare)
+        push_data(mut line, t.id, t.seq, t.out.view_range(at, end))
+        say(out, move line)
+        at = end
+    }
+    t.sent_at = now
+    t.unacked += at
+    give_back(mut t, mut buffers)
+}
+
+priv fn give_back(mut t: Live, mut buffers: Vec<std.bytes.Bytes>) {
+    let b = std.mem.take(mut t.out)
+    b.clear()
+    buffers.push(move b)
+}
+
+/// Appends the `term.data` line of `data`.
+priv fn push_data(mut line: str, id: str, seq: u64, data: [u8]) {
+    std.text.reserve(mut line, std.enc.base64_encoded_len(data.len, .Standard) + 96)
+    messages.push_event_start(mut line, "term.data")
+    line.push("{\"term_id\":\"")
+    line.push(id)
+    line.push("\",\"seq\":")
+    std.text.push_u64(mut line, seq)
+    line.push(",\"data\":\"")
+    std.enc.push_base64(mut line, data, data.len, .Standard)
+    line.push("\"}}")
+}

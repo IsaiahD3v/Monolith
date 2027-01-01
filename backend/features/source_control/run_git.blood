@@ -1,0 +1,79 @@
+/// Runs `git`. Looking never runs anything that the opened folder brings along; changing something does what
+/// the user's own `git` would do.
+///
+/// A folder from the internet can have a `.git/config` that names programs to start. Status and differences are
+/// shown without a click on them, so they go through `look`, which leaves out every one of those.
+namespace source_control
+
+struct Git {
+    program: str
+    env: Vec<(str, str)>
+    /// The folder that is open; after `repository`, the top of the repository.
+    folder: str
+    /// Settings that take the place of those in the repository that would start a program.
+    calm: Vec<str>
+}
+
+priv const LOOK_LIMIT_NS: u64 = 30_000_000_000
+/// Hooks and a slow connection need time.
+priv const CHANGE_LIMIT_NS: u64 = 300_000_000_000
+
+/// Words that can't be a name of anything here, and would be read as an option.
+priv fn is_option(s: str) -> bool { s.starts_with("-") || s.contains("\0") || s.contains("\n") }
+
+/// Reads something. `ok` are the exit codes that count as an answer.
+pub fn Git.look(g: Git, args: [str], ok: u8 = 0) -> str needs { std.sys.Process } fails { messages.Fail } {
+    let all: Vec<str> = ["--no-pager", "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.bigFileThreshold=2m"]
+    for c in g.calm { all.push("-c"); all.push(c.clone()) }
+    for a in args { all.push(a.clone()) }
+    let said = run(g, "Git", all, "", [("GIT_ALLOW_PROTOCOL", "none"), ("GIT_NO_LAZY_FETCH", "1")], LOOK_LIMIT_NS)?
+    if said.status is .Code { code } && code <= ok { return said.stdout.clone() }
+    fail explain(said)
+}
+
+/// Changes something, for a click of the user: with the hooks and filters of the repository, as in a terminal.
+pub fn Git.change(g: Git, args: [str], input: str, limit: u64 = CHANGE_LIMIT_NS) -> str needs { std.sys.Process } fails { messages.Fail } {
+    let all: Vec<str> = ["--no-pager", "--literal-pathspecs"]
+    for a in args { all.push(a.clone()) }
+    let said = run(g, "Git", all, input, [("GIT_ALLOW_PROTOCOL", "https:http:ssh:git:file")], limit)?
+    if said.status is .Code(0) { return said.stdout.clone() }
+    fail explain(said)
+}
+
+/// `name`: what the user knows the program as.
+priv fn run(g: Git, name: str, args: [str], input: str, more: [(str, str)], limit: u64) -> std.sys.Output needs { std.sys.Process } fails { messages.Fail } {
+    let cmd = std.sys.command(g.program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.cwd = g.folder.clone()
+    let env: Vec<str> = []
+    // Those would point git to another repository, and the messages are read below.
+    for e in g.env { if !e.0.starts_with("GIT_") && !e.0.starts_with("LC_") && e.0 != "LANG" && e.0 != "LANGUAGE" { env.push("${e.0}=${e.1}") } }
+    for e in more { env.push("${e.0}=${e.1}") }
+    // Nobody is there to answer a question in a terminal.
+    for e in ["LANG=en_US.UTF-8", "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true", "SSH_ASKPASS_REQUIRE=never"] { env.push(e.clone()) }
+    cmd.env = .Some(env)
+    cmd.timeout_ns = limit
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = true
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        child.write_all(input) catch { std.sys.IoError { .. } => {} }
+        child.close()?
+    } catch {
+        std.sys.IoError { kind, .. } => fail messages.Fail.io(if kind is .TimedOut { "$name took too long and was stopped." } else { "$name couldn’t be started: ${kind.message()}" })
+    }
+}
+
+/// The repository that the open folder is in, ready for questions.
+priv fn repository(g: Git) -> Git needs { std.sys.Process } fails { messages.Fail } {
+    let top = g.look(["rev-parse", "--show-toplevel"])?
+    let calm: Vec<str> = []
+    // Filters change files on their way in and out. Those of the user's own settings, such as Git LFS, stay.
+    let names = g.look(["config", "--null", "--show-scope", "--name-only", "--get-regexp", "^filter\\."], 1)?.split("\0")
+    let i: u64 = 0
+    while i + 1 < names.len() {
+        if names[i] != "global" && names[i] != "system" { calm.push("${names[i + 1]}=${if names[i + 1].lower().ends_with(".required") { "false" } else { "" }}") }
+        i += 2
+    }
+    Git { program: g.program.clone(), env: g.env.clone(), folder: top.trim().clone(), calm }
+}

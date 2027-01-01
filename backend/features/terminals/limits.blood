@@ -1,0 +1,30 @@
+/// How long things may take and how much may wait.
+namespace terminals
+
+priv const MS: u64 = 1_000_000
+priv const BATCH_NS: u64 = 5 * MS
+priv const MAX_EVENT: u64 = 65_536
+priv const PAUSE_ABOVE: u64 = 512 * 1024
+priv const RESUME_BELOW: u64 = 128 * 1024
+
+/// Room for one event and the read that completes it.
+priv const READ_BUFFER: u64 = MAX_EVENT + 8192
+
+/// Room for the event of a key press.
+priv const SMALL_LINE: u64 = 160
+
+/// Input a program has not read yet. More than this is refused.
+priv const MAX_INPUT: u64 = 4 * 1024 * 1024
+
+/// How long a terminal must be silent after its program ended, when something else holds it open.
+priv const SILENCE_NS: u64 = 250 * MS
+
+priv const KILL_AFTER_NS: u64 = 2000 * MS
+priv const SHUTDOWN_NS: u64 = 500 * MS
+
+/// Between checks for programs that ended while something else holds their terminal open. The gap
+/// doubles up to 1 s and stays there while a program runs. This costs nothing extra: inside a task
+/// scope, std wakes `Poll.wait` once a second anyway.
+priv const CHECK_MIN_NS: u64 = 20 * MS
+
+priv const CHECK_MAX_NS: u64 = 1000 * MS

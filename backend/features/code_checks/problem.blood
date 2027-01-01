@@ -1,0 +1,8 @@
+/// One mistake, as the app shows it.
+namespace code_checks
+
+/// More mistakes than this help nobody.
+priv const MAX_PROBLEMS: u64 = 100
+
+/// `line` and `column` start at 1; `column` and `length` count UTF-16 units.
+@derive(std.Json, Eq, Show) priv struct Problem { pub line: u64, pub column: u64, pub length: u64, pub severity: str, pub message: str }

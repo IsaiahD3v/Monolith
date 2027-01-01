@@ -1,0 +1,40 @@
+/// Builds the index of a folder, unless the one there is still fits.
+namespace search_index
+
+/// Smaller projects are searched fast enough without an index.
+priv const MIN_FILES: u64 = 2000
+
+/// Builds the index of `root` when there is none or too many files changed since. Returns true when
+/// the index is good, or when the project is too small to need one.
+pub fn build(root: str, env: Vec<(str, str)>) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    let files: Vec<str> = []
+    let w = walk_of(root, env)
+    while next_file(mut w) is .Some(rel) { if rel.len() < 65536 { files.push(rel) } }
+    if files.len() < MIN_FILES { return true }
+    let Some((dir, place)) = place_of(root, env) else { return false }
+    if is_fresh(root, place, files) { return true }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        // Held until the end: two builders would write to the same file.
+        let Some(lock) = std.sys.Fs.try_lock_path("$place.lock")? else { return false }
+        defer lock.release()
+        write_index(root, files, "$place.new") catch { e => {
+            let _ = try std.sys.Fs.remove("$place.new")
+            fail e
+        } }
+        std.sys.Fs.rename("$place.new", "$place.idx")?
+        forget_old(dir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Whether the index there is still describes nearly all files. The others are searched directly.
+priv fn is_fresh(root: str, place: str, files: [str]) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    let p = plan_at(place, []) ?? { return false }
+    let known: Vec<(str, u64)> = []
+    for rel in files { known.push((rel.clone(), stamp_for(mut p, rel))) }
+    let same = std.tasks.par_map_dynamic<(str, u64), u64>(known.view_of(), 64, { f => if f.1 != 0 && stamp_of("$root/${f.0}") == f.1 { 1 } else { 0 } })
+    let good: u64 = 0
+    for n in same { good += n }
+    files.len() - good <= std.num.max(files.len() / 50, 50)
+}

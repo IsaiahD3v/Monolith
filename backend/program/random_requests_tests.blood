@@ -1,0 +1,115 @@
+/// Random bytes, cut anywhere, against the plainest reading of the contract; and what the core
+/// believes about its index, in every order of events up to a length.
+namespace program
+
+/// The lines of `input` as `Lines` finds them when it comes in random pieces.
+priv fn found(mut t: std.Tape, input: [u8], max: u64) -> Vec<str> {
+    let l = Lines.new(max)
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < input.len {
+        let to = std.num.min(at + 1 + t.pick(if t.pick(4) == 0 { 60 } else { 6 }), input.len)
+        l.buf.push_bytes(input[at..to])
+        at = to
+        loop {
+            match l.next() {
+                .Line { from, to: end } => out.push(std.enc.hex_str(l.buf.view_range(from, end)))
+                .TooLong => out.push("too long")
+                .More => break
+            }
+        }
+    }
+    if l.last() is .Some(.Line { from, to: end }) { out.push(std.enc.hex_str(l.buf.view_range(from, end))) }
+    out
+}
+
+test "any bytes, cut anywhere, are the same lines" (seed: u64, mut t: std.Tape) {
+    for _ in 0..200 {
+        let max = 1 + t.pick(20)
+        let input: Vec<u8> = []
+        for _ in 0..t.pick(120) { input.push(if t.pick(6) == 0 { '\n' } else { t.pick(256).to_u8() }) }
+        let want: Vec<str> = []
+        let from: u64 = 0
+        for i in 0..input.len() + 1 {
+            if i < input.len() && input[i] != '\n' { continue }
+            // After the last `\n` there is a line only if something is there.
+            if i < input.len() || i > from { want.push(if i - from > max { "too long" } else { std.enc.hex_str(input.view_of()[from..i]) }) }
+            from = i + 1
+        }
+        assert found(mut t, input, max) == want
+    }
+}
+
+/// `v` with random spaces around it, which JSON allows.
+priv fn spaced(mut t: std.Tape, v: str) -> str { "${" ".repeat(t.pick(3))}$v${"\t".repeat(t.pick(2))}" }
+
+test "a request is read whatever surrounds its fields, and a damaged one never as another" (seed: u64, mut t: std.Tape) {
+    let r = messages.Request.new()
+    for _ in 0..200 {
+        let id = 1 + t.pick(if t.pick(2) == 0 { 9 } else { messages.MAX_ID })
+        let method = ["file.read", "é\n\"", "", "core.hello"][t.pick(4)]
+        let params = ["{}", "{\"a\":[1,{\"id\":7}]}", "{\"method\":\"x\",\"t\":\"}\\n{\"}"][t.pick(3)]
+        let fields: Vec<str> = ["\"id\":${spaced(mut t, "$id")}", "\"method\":${spaced(mut t, messages.quote(method))}", "\"params\":${spaced(mut t, params)}"]
+        if t.pick(2) == 0 { fields.push("\"more\":{\"id\":3,\"method\":\"no\"}") }
+        let mixed: Vec<str> = []
+        while fields.len() > 0 { mixed.push(spaced(mut t, fields.try_remove(t.pick(fields.len())) ?? "")) }
+        let line = "{${std.text.join(mixed, ",")}}"
+        messages.parse(line, mut r)?
+        assert r.id == id && r.method == method && r.params == params
+
+        // Cut short it isn't JSON any more, so it must not be done.
+        let bytes: [u8] = line
+        assert (try messages.parse(bytes[0..t.pick(std.text.trim(line).len())], mut r)).is_err()
+        // Nor is it one request with something after it, or with an id that a JSON reader may round.
+        assert (try messages.parse("$line${["x", ",", "{}", " {\"id\":1}"][t.pick(4)]}", mut r)).is_err()
+        assert (try messages.parse("{\"id\":${messages.MAX_ID + 1 + t.pick(1000)},\"method\":\"a\"}", mut r)).is_err()
+        // With one byte changed it may be another request, but the core lives and never makes up an id.
+        let bad = bytes.to_vec()
+        bad[t.pick(bad.len())] = t.pick(256).to_u8()
+        try { messages.parse(bad, mut r)?; assert r.id >= 1 && r.id <= messages.MAX_ID } catch { messages.BadLine { .. } => {} }
+    }
+}
+
+@derive(Copy, Eq, Show) priv enum News { Open, Begin, Good, Failed, NoteA, NoteB, Overflow, Unwatched }
+priv const NEWS: [News; 8] = [.Open, .Begin, .Good, .Failed, .NoteA, .NoteB, .Overflow, .Unwatched]
+priv fn has(list: [News], x: News) -> bool { list.any({ y => y == x }) }
+
+test "whatever changed since the index was read is known, in every order of six events" {
+    let trusted: u64 = 0
+    for n in 0..8 * 8 * 8 * 8 * 8 * 8 {
+        let c = Changes.new()
+        let _ = c.reset()
+        // The news about this folder, and where in it the running build and the one of the index began.
+        let list: Vec<News> = []
+        let running: Option<u64> = .None
+        let used: Option<u64> = .None
+        let left: u64 = n
+        for _ in 0..6 {
+            let x = NEWS[left % 8]
+            left /= 8
+            match x {
+                .Open => { let _ = c.reset(); list.clear(); running = .None; used = .None }
+                .Begin => if c.begin(c.turn, 0) { assert running.is_none(); running = .Some(list.len()) }
+                .Good => if running.is_some() { c.end(c.turn, true); used = running; running = .None }
+                .Failed => if running.is_some() { c.end(c.turn, false); running = .None }
+                .NoteA => c.note("/a")
+                .NoteB => c.note("/b")
+                .Overflow => c.everything()
+                .Unwatched => c.not_watched(c.turn)
+            }
+            // Late news of the folder before counts for nothing.
+            c.not_watched(c.turn - 1)
+            c.end(c.turn - 1, true)
+            list.push(x)
+        }
+        let .Some(at) = used else { assert c.all; continue }
+        let since = list.view_of()[at..list.len()]
+        assert c.all == (has(since, .Overflow) || has(list, .Unwatched))
+        if !c.all {
+            trusted += 1
+            assert c.paths.contains("/a") == has(since, .NoteA)
+            assert c.paths.contains("/b") == has(since, .NoteB)
+        }
+    }
+    assert trusted > 1000
+}

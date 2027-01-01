@@ -1,0 +1,59 @@
+/// Cuts what comes in on stdin into lines, without copying them.
+namespace program
+
+/// The longest request line, in bytes, without its `\n`.
+priv const MAX_LINE: u64 = 33554432
+
+/// Cuts stdin into lines. Append what was read to `buf`, then call `next` until it says `More`.
+/// A line over `max` is reported once, as soon as it is too long, and skipped to its end.
+struct Lines { buf: std.bytes.Bytes, priv start: u64, priv seen: u64, priv skipping: bool, priv max: u64 }
+
+/// A `Line` runs from `from` to `to` in `buf` until the next read.
+@derive(Copy, Eq, Show) priv enum Cut {
+    Line { from: u64, to: u64 }
+    TooLong
+    More
+}
+
+pub fn Lines.new(max: u64) -> Lines { Lines { buf: std.bytes.Bytes.new(), start: 0, seen: 0, skipping: false, max } }
+
+pub fn Lines.next(mut l: Lines) -> Cut {
+    let end = l.buf.len()
+    while l.seen < end {
+        let nl = std.bytes.find_byte(l.buf.view_of(), l.seen, end, '\n')
+        l.seen = nl
+        if nl == end { break }
+        let from = l.start
+        l.start = nl + 1
+        l.seen = nl + 1
+        if l.skipping { l.skipping = false } else {
+            return if nl - from > l.max { .TooLong } else { .Line { from, to: nl } }
+        }
+    }
+    if l.skipping {
+        l.drop_read()
+    } else if end - l.start > l.max {
+        l.skipping = true
+        l.drop_read()
+        return .TooLong
+    } else if l.start == end {
+        l.drop_read()
+    } else if l.start > 0 {
+        l.buf.consume(l.start)
+        l.seen -= l.start
+        l.start = 0
+    }
+    .More
+}
+
+/// The last line, when the input ended without a `\n`.
+pub fn Lines.last(l: Lines) -> Option<Cut> {
+    if l.skipping || l.start == l.buf.len() { .None } else { .Some(.Line { from: l.start, to: l.buf.len() }) }
+}
+
+fn Lines.drop_read(mut l: Lines) {
+    // One huge line must not keep its memory for the rest of the session.
+    if l.buf.cap() > 1048576 { l.buf = std.bytes.Bytes.new() } else { l.buf.clear() }
+    l.start = 0
+    l.seen = 0
+}

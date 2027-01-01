@@ -1,0 +1,48 @@
+/// One entry of the tree, in little memory, and how it is written for the app.
+namespace file_tree
+
+/// One entry, 64 bytes. Its name, its sort key and nothing else are in one shared buffer,
+/// so a large folder is two allocations and not one per name.
+@derive(Copy) struct Row {
+    name: u32
+    name_len: u32
+    key_len: u32
+    kind: std.sys.FileKind
+    target: Option<std.sys.FileKind>
+    /// Sorts with the folders: a folder or a symlink to one.
+    folder: bool
+    ignored: bool
+    size: u64
+    mtime: i64
+}
+
+fn Row.name_in(r: Row, names: std.bytes.Bytes) -> [u8] {
+    let at = r.name.to_u64()
+    names.view_range(at, at + r.name_len.to_u64())
+}
+
+/// The name in lower case. It is stored right after the name.
+fn Row.key_in(r: Row, names: std.bytes.Bytes) -> [u8] {
+    let at = r.name.to_u64() + r.name_len.to_u64()
+    names.view_range(at, at + r.key_len.to_u64())
+}
+
+priv fn push_row(mut out: std.bytes.Bytes, r: Row, name: str, dir: str) {
+    out.push_str("{\"name\":")
+    std.json.push_str(mut out, name)
+    out.push_str(",\"path\":")
+    std.json.push_str(mut out, std.path.join(dir, name))
+    out.push_str(",\"kind\":\"")
+    out.push_str(folder_rules.kind_name(r.kind))
+    out.push_str("\",\"size\":")
+    out.push_u64(r.size)
+    out.push_str(",\"mtime\":")
+    out.push_i64(r.mtime)
+    out.push_str(if r.ignored { ",\"ignored\":true" } else { ",\"ignored\":false" })
+    if r.target is .Some(t) {
+        out.push_str(",\"target_kind\":\"")
+        out.push_str(if t is .Symlink { "missing" } else { folder_rules.kind_name(t) })
+        out.push_byte('"')
+    }
+    out.push_byte('}')
+}

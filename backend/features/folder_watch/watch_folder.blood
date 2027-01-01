@@ -1,0 +1,68 @@
+/// Waits for changes without using any time of the processor, and sends them in calm batches.
+namespace folder_watch
+
+/// While changes keep coming, one event in this time.
+priv const PAUSE_NS: u64 = 300_000_000
+
+/// How often to look whether a root that is gone is back.
+priv const GONE_NS: u64 = 1_000_000_000
+
+/// Watches `root` (from `resolve_root`) and pushes `fs.changed` lines into `out` until
+/// `Watcher.stop` or until `out` is closed. `ready` is set once every later change will be seen,
+/// and also when watching could not start.
+pub fn watch(root: str, w: Watcher, ready: std.sync.WaitFlag, out: std.sync.Sink<str>)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { messages.Fail }
+{
+    defer ready.notify_all()
+    try {
+        let eye = watch.Watch.open(watch.Config { ignore: left_out(root), coalesce_ms: 0, gitignore: false })?
+        defer watch.Watch.close(move eye)
+        std.sys.Fs.create_dir_mode(w.bell, 0o700)?
+        defer { let _ = try std.sys.Fs.remove_tree(w.bell) }
+        if eye.attach(root) is .None || eye.attach(w.bell) is .None { fail messages.Fail.io("$root: can't be watched") }
+        ready.notify_all()
+        // A stop from before the bell was watched rang unheard; a later one wakes `take`.
+        if w.stopped.is_set() { return }
+        let changes = watch.Coalescer.new()
+        let sent: u64 = 0
+        loop {
+            // Asleep until something changes.
+            let lost = take(mut eye, mut changes, std.u64.MAX)?
+            if w.stopped.is_set() { return }
+            if !lost && changes.len() == 0 { continue }
+            // Too soon after the last event: sleep, then add what has changed meanwhile.
+            let now = std.sys.Clock.now()
+            if now < sent + PAUSE_NS {
+                if w.stopped.wait_timeout(sent + PAUSE_NS - now) { return }
+                lost = take(mut eye, mut changes, 0)? || lost
+            }
+            sent = std.sys.Clock.now()
+            let batch: Vec<watch.Event> = []
+            let _ = changes.flush(mut batch)
+            // A root that was moved or deleted isn't watched any more, not even when it is back.
+            let gone = lost
+            for e in batch { if e.path == root { gone = true } }
+            let back = !gone || eye.attach(root) is .Some
+            if out.send(messages.event_line("fs.changed", changed_json(batch, lost))) is .Err { return }
+            if back { continue }
+            while eye.attach(root) is .None {
+                if w.stopped.wait_timeout(GONE_NS) { return }
+            }
+            if out.send(messages.event_line("fs.changed", changed_json([], true))) is .Err { return }
+        }
+    } catch {
+        std.sys.IoError { .. } => fail messages.Fail.io("$root: watching failed")
+        _ => ?
+    }
+}
+
+/// Waits up to `wait_ms` for changes and adds them to `changes`. True if the system dropped some.
+priv fn take(mut eye: watch.Watch, mut changes: watch.Coalescer, wait_ms: u64) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError }
+{
+    let batch: Vec<watch.Event> = []
+    let _ = eye.next_batch(mut batch, wait_ms)?
+    for e in batch { changes.record(0, 0, e.path, e.kind) }
+    let lost: Vec<watch.Overflow> = []
+    eye.take_overflow(mut lost) > 0
+}

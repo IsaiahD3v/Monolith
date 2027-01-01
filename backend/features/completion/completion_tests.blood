@@ -1,0 +1,12 @@
+/// Nearest first, never the word itself, keywords last.
+namespace completion
+
+test "names: nearest first, never the word itself, keywords last" {
+    let near: Vec<Near> = []
+    let at: Map<str, u64> = Map.new<str, u64>()
+    collect("retry = 1\nreturned = 2\nre", "re", true, mut near, mut at)
+    collect("st\nretry\nresult", "re", false, mut near, mut at)
+    let got = ""
+    for n in near { got = "$got${n.name}:${n.far} " }
+    assert got == "retry:3 returned:5 result:9 "
+}

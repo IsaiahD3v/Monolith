@@ -1,0 +1,52 @@
+/// Tells a file's language from its name, its extension or its first line.
+namespace languages
+
+/// The language of a file: by its name, then its extension, then its `#!` line. Plain text otherwise.
+/// Pure: `first_line` is whatever the caller has of the first line, or "".
+pub fn language_of(path: str, first_line: str) -> Language {
+    let name = text_helpers.base_name(path).to_owned()
+    for l in LANGUAGES { if text_helpers.has_word(l.files, name) { return l.clone() } }
+    let ext = std.text.ascii_lower_str(extension(name))
+    if !ext.is_empty() {
+        for l in LANGUAGES { if text_helpers.has_word(l.exts, ext) { return l.clone() } }
+    }
+    if shebang(first_line) is .Some(program) {
+        let plain = without_version(text_helpers.base_name(program))
+        for l in LANGUAGES { if text_helpers.has_word(l.shebangs, plain) { return l.clone() } }
+    }
+    LANGUAGES[LANGUAGES.len() - 1].clone()
+}
+
+/// The language id of a file, such as "python"; "text" when unknown. For `file.read`.
+pub fn language_id(path: str, first_line: str) -> str { language_of(path, first_line).id }
+
+/// The program a `#!` line names, looking through `env`. Rust's `#![attribute]` is not a `#!` line.
+pub fn shebang(first_line: str) -> Option<str> {
+    if !first_line.starts_with("#!") || first_line.starts_with("#![") { return .None }
+    let after_env: bool = false
+    for word in first_line[2..first_line.len()].trim().replace("\t", " ").split(" ") {
+        if word.is_empty() || (after_env && (word.starts_with("-") || word.contains("="))) { continue }
+        if !after_env && text_helpers.base_name(word) == "env" { after_env = true; continue }
+        return .Some(word.clone())
+    }
+    .None
+}
+
+/// "python" for "python3.12".
+priv fn without_version(program: str) -> view str {
+    let b: [u8] = program
+    let n: u64 = b.len()
+    while n > 0 && (b[n - 1] == '.' || (b[n - 1] >= '0' && b[n - 1] <= '9')) { n -= 1 }
+    program[0..n]
+}
+
+/// "ts" for "a.d.ts", "" for ".env" and "Makefile".
+priv fn extension(name: str) -> str {
+    let b: [u8] = name
+    let at: u64 = b.len()
+    while at > 1 {
+        at -= 1
+        if b[at] == '.' { return name[at + 1..name.len()].clone() }
+    }
+    ""
+}

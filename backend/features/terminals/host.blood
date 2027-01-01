@@ -1,0 +1,30 @@
+/// The way into the loop for the rest of the core: a queue of commands, and a bell that wakes it.
+namespace terminals
+
+/// The way to the terminal host. Share it by borrowing: `send` works from any task.
+pub struct Host {
+    priv cmds: std.sync.Channel<Cmd>,
+    priv poller: std.sync.Channel<std.sys.Poller>,
+    priv waker: std.sys.Waker,
+}
+
+pub fn Host.new() -> Host needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    let waker = poller.waker(std.sys.WAKE_TOKEN)?
+    let slot: std.sync.Channel<std.sys.Poller> = std.sync.Channel.new(1)
+    let _ = slot.try_send(move poller)
+    Host { cmds: std.sync.Channel.new(0), poller: move slot, waker: move waker }
+}
+
+pub fn Host.send(h: Host, move cmd: Cmd) {
+    let _ = h.cmds.try_send(move cmd)
+    h.waker.wake()
+}
+
+/// Call it after `run` has returned.
+pub fn Host.release(move h: Host) {
+    let Host { cmds, poller, waker } = move h
+    std.sync.Channel.release(move cmds)
+    std.sync.Channel.release(move poller)
+    std.sys.Waker.release(move waker)
+}

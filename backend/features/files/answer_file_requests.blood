@@ -1,0 +1,39 @@
+/// Hands each `file.*` request to the file here that does the job.
+namespace files
+
+/// `encoding`: how to read a file that isn't UTF-8. `boxes`: with U+FFFD for what has no meaning, instead of not at all.
+@derive(std.Json) priv struct ReadParams { path: str, encoding: str = "utf-8", boxes: bool = false }
+@derive(std.Json) priv struct PathParams { path: str }
+@derive(std.Json) priv struct RenameParams { from: str, to: str }
+@derive(std.Json) priv struct PathResult { path: str }
+
+/// `root` is the open folder, from `resolve_root`.
+/// `detect(path, first_line)` names the language of a file.
+pub fn handle(
+    method: str, params: str, root: Option<str>, state: State, detect: fn(str, str) -> str,
+) -> str needs { std.sys.Fs, std.os.Libc, AttributeSys } fails { messages.Fail } {
+    match method {
+        "file.read" => {
+            let p = messages.decode<ReadParams>(params)?
+            read(p.path, p.encoding, p.boxes, state, detect)?
+        }
+        "file.stat" => stat(messages.decode<PathParams>(params)?.path)?
+        "file.write" => {
+            let p = messages.decode<WriteParams>(params)?
+            state.changing.with { mut _u => write(p, root, state)? }
+        }
+        "file.create" => {
+            let p = messages.decode<PathParams>(params)?
+            state.changing.with { mut _u => create(p.path, false, root, state)? }
+        }
+        "file.mkdir" => {
+            let p = messages.decode<PathParams>(params)?
+            state.changing.with { mut _u => create(p.path, true, root, state)? }
+        }
+        "file.rename" => {
+            let p = messages.decode<RenameParams>(params)?
+            state.changing.with { mut _u => rename(p.from, p.to, root, state)? }
+        }
+        _ => fail messages.Fail.unknown_method(method)
+    }
+}

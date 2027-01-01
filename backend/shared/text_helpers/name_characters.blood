@@ -1,0 +1,6 @@
+/// What a name in a programming language is made of.
+namespace text_helpers
+
+pub fn is_name(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c >= 128
+}

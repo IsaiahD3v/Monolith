@@ -1,0 +1,12 @@
+/// Finds an agent's program, also where installers put it before the PATH knows.
+namespace agents
+
+/// On the PATH, or where the agents' own installers and Homebrew put them: a new one works at once.
+priv fn find_agent(env: [(str, str)], name: str) -> Option<str> needs { std.sys.Fs } {
+    if shell_environment.find_program(env, name) is .Some(path) { return .Some(path) }
+    for dir in ["${shell_environment.env_value(env, "HOME") ?? ""}/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"] {
+        let path = "$dir/$name"
+        if dir.starts_with("/") && shell_environment.is_program(path) { return .Some(path) }
+    }
+    .None
+}

@@ -1,0 +1,125 @@
+/// Answers `github.account`, `github.sign_in`, `github.cancel`, `github.sign_out` and `github.install`.
+///
+/// Signing in is GitHub's "device" way: `gh` gets a short code, the app shows it, and the user types it on github.com
+/// in their own browser. `gh` hears of it from GitHub and keeps the sign-in.
+namespace source_control
+
+/// `tool`: whether `gh` is there. `brew`: whether Monolith could install it. No `login`: nobody is signed in.
+@derive(std.Json) priv struct Account { tool: bool, brew: bool, @std.Json(omit_empty) login: Option<str> }
+/// `number` tells one sign-in from the next, so that the right one is cancelled.
+@derive(std.Json) priv struct SignInNumber { number: u64 }
+@derive(std.Json) priv struct Login { login: str }
+@derive(std.Json) priv struct Code { number: u64, code: str, url: str }
+
+/// What the two workers share, one of which signs in while the other may hear of a cancel.
+pub struct SignIn { priv cancelled: std.sync.Mutex<u64>, priv waits: std.sync.Mutex<bool> }
+
+pub fn SignIn.new() -> SignIn { SignIn { cancelled: std.sync.Mutex.new<u64>(0), waits: std.sync.Mutex.new<bool>(false) } }
+pub fn SignIn.free(move s: SignIn) {
+    let SignIn { cancelled, waits } = move s
+    let _ = std.sync.Mutex.into_inner(move cancelled)
+    let _ = std.sync.Mutex.into_inner(move waits)
+}
+
+pub fn cancel_sign_in(s: SignIn, params: str) -> str fails { messages.Fail } {
+    let p = messages.decode<SignInNumber>(params)?
+    s.cancelled.with { mut n => n = std.num.max(n, p.number) }
+    "{}"
+}
+
+/// The core ends. `gh` would go on asking GitHub without it. At most 2 s.
+pub fn end_sign_in(s: SignIn) needs { std.sys.Clock } {
+    s.cancelled.with { mut n => n = 18_446_744_073_709_551_615 }
+    for _ in 0..40 {
+        if !(s.waits.with { mut w => w }) { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+priv fn is_cancelled(s: SignIn, number: u64) -> bool { s.cancelled.with { mut n => n >= number } }
+
+/// Only asks this Mac, because it is asked without a click. Whether GitHub still accepts the sign-in shows when it is used.
+priv fn account(env: Vec<(str, str)>) -> Account needs { std.sys.Fs, std.sys.Process } fails { messages.Fail } {
+    let brew = find_brew(env) is .Some
+    let tool = gh(env) catch { messages.Fail { .. } => { return Account { tool: false, brew, login: .None } } }
+    if !is_signed_in(tool.program, env) { return Account { tool: true, brew, login: .None } }
+    Account { tool: true, brew, login: .Some(name_here(tool)) }
+}
+
+/// Who `gh` remembers. Empty: signed in with GH_TOKEN, so nobody knows before GitHub is asked.
+priv fn name_here(tool: Git) -> str needs { std.sys.Process } {
+    let said = ask(tool, ["config", "get", "user", "--host", "github.com"]) catch { messages.Fail { .. } => "" }
+    said.trim().clone()
+}
+
+/// The code is good for 15 minutes.
+priv const SIGN_IN_LIMIT_NS: u64 = 960_000_000_000
+
+/// Ends when GitHub has let the user in. Sends `github.code` as soon as there is a code.
+priv fn sign_in(env: Vec<(str, str)>, number: u64, s: SignIn, out: std.sync.Sink<str>) -> Account
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { messages.Fail } {
+    let tool = gh(env.clone())?
+    let cmd = std.sys.command(tool.program)
+    // `workflow`: GitHub asks for it before it takes changes to .github/workflows.
+    for a in ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--skip-ssh-key", "--scopes", "workflow", "--web"] { std.sys.arg(mut cmd, a) }
+    cmd.cwd = tool.folder.clone()
+    let all: Vec<str> = tool.env.map { e => "${e.0}=${e.1}" }
+    for e in QUIET { all.push("${e.0}=${e.1}") }
+    cmd.env = .Some(all)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Null
+    options.own_group = true
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => fail messages.Fail.io("GitHub’s tool couldn’t be started") }
+    s.waits.with { mut w => w = true }
+    defer { s.waits.with { mut w => w = false } }
+    let end = std.sys.Clock.now() + SIGN_IN_LIMIT_NS
+    let said = std.bytes.Bytes.new()
+    let is_told = false
+    loop {
+        if is_cancelled(s, number) || std.sys.Clock.now() >= end {
+            std.sys.IoChild.abort(move child)
+            fail messages.Fail.new("cancelled", "The sign-in was cancelled.")
+        }
+        // Half a second, so that a cancel is heard. Nothing else wakes up for it.
+        let n = child.read_stderr_within(mut said, 500_000_000) catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { continue } else { 0 } }
+        if n == 0 || said.len() > 65536 { break }
+        if is_told { continue }
+        if code_in(std.text.from_utf8_lossy(said.view_of())) is .Some(code) {
+            is_told = true
+            let _ = out.send(messages.event_line("github.code", std.json.encode(Code { number, code, url: "https://github.com/login/device" })))
+        }
+    }
+    let done = child.wait() catch { std.sys.IoError { .. } => fail messages.Fail.io("GitHub’s tool stopped") }
+    if !(done is .Code(0)) { fail explain(std.sys.Output { status: done, stdout: "", stderr: std.text.from_utf8_lossy(said.view_of()).clone() }) }
+    account(env)?
+}
+
+/// "! First copy your one-time code: AB12-CD34" has one.
+priv fn code_in(said: str) -> Option<str> {
+    for line in said.split("\n") {
+        if !line.contains("code") { continue }
+        for word in line.replace("(", " ").replace(")", " ").trim().split(" ") {
+            let b: [u8] = word
+            if b.len != 9 || b[4] != '-' { continue }
+            let fits = true
+            for i in 0..9 { if i != 4 && !((b[i] >= 'A' && b[i] <= 'Z') || (b[i] >= '0' && b[i] <= '9')) { fits = false } }
+            if fits { return .Some(word.clone()) }
+        }
+    }
+    .None
+}
+
+/// For this Mac, and so for `gh` in the terminal too.
+priv fn sign_out(env: Vec<(str, str)>, p: Login) needs { std.sys.Fs, std.sys.Process } fails { messages.Fail } {
+    if !is_word(p.login) { fail messages.Fail.bad_request("That is no account") }
+    let _ = ask(gh(env)?, ["auth", "logout", "--hostname", "github.com", "--user", p.login.clone()])?
+}
+
+/// Only after a click.
+priv fn install_gh(env: Vec<(str, str)>) needs { std.sys.Fs, std.sys.Process } fails { messages.Fail } {
+    let .Some(brew) = find_brew(env) else { fail messages.Fail.not_found("Homebrew isn’t installed") }
+    let more: [(str, str); 2] = [("HOMEBREW_NO_ENV_HINTS", "1"), ("NONINTERACTIVE", "1")]
+    let said = run(Git { program: brew, env: env.clone(), folder: "/", calm: [] }, "Homebrew", ["install", "gh"], "", more, 900_000_000_000)?
+    if !(said.status is .Code(0)) { fail explain(said) }
+}

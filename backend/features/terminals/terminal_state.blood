@@ -1,0 +1,107 @@
+/// Everything the loop knows about its terminals.
+namespace terminals
+
+/// What `term.list` shows. Stays after the program has ended, until `term.close`.
+priv struct Info {
+    id: str,
+    title: str,
+    kind: str,
+    pid: u32,
+    over: Option<pty.ExitStatus>,
+}
+
+@derive(Copy, Eq)
+priv enum Watch { Nothing, Read, Write, Both }
+
+/// A terminal whose PTY is open.
+priv struct Live {
+    id: str,
+    token: u64,
+    fd: i32,
+    pty: pty.Pty,
+    run: bool,
+    watch: Watch = .Nothing,
+    /// Output read but not sent, and when it must be sent. Empty, it holds no memory: the buffer
+    /// goes back to `State.buffers`.
+    out: std.bytes.Bytes,
+    due: u64 = 0,
+    sent_at: u64 = 0,
+    data_at: u64 = 0,
+    seq: u64 = 0,
+    unacked: u64 = 0,
+    paused: bool = false,
+    input: std.bytes.Bytes,
+    eof: bool = false,
+    exit: Option<pty.ExitStatus> = .None,
+    exit_at: u64 = 0,
+    /// Set by `term.close`: hung up, output thrown away, killed at `kill_at`.
+    closing: bool = false,
+    kill_at: u64 = 0,
+    killed: bool = false,
+}
+
+/// A process group that outlived its closed terminal.
+@derive(Copy)
+priv struct Stray { pgid: i32, kill_at: u64 }
+
+priv struct State {
+    poller: std.sys.Poller,
+    live: Vec<Live>,
+    infos: Vec<Info>,
+    strays: Vec<Stray>,
+    /// Read buffers not in use. As many as there were terminals with unsent output at one time.
+    buffers: Vec<std.bytes.Bytes>,
+    env: Option<Vec<(str, str)>> = .None,
+    waiting: Vec<(u64, Open)>,
+    next: u64 = 1,
+    check_at: u64 = 0,
+    check_gap: u64 = CHECK_MIN_NS,
+    stopping: bool = false,
+    stop_by: u64 = 0,
+    events: Vec<std.sys.PollEvent>,
+}
+
+/// Puts the lines a few key presses need into `spare`.
+priv fn new_state(move poller: std.sys.Poller, spare: std.sync.Channel<str>) -> State {
+    for _ in 0..4 {
+        let line = ""
+        std.text.reserve(mut line, SMALL_LINE)
+        let _ = spare.try_send(move line)
+    }
+    State {
+        poller: move poller, live: Vec.new_linear(), infos: [], strays: [], buffers: [], waiting: [],
+        events: Vec.with_capacity(64),
+    }
+}
+
+priv fn free_state(move s: State) needs { pty.PtySys, std.os.Libc, std.sys.Poll } {
+    let State { poller, live, .. } = move s
+    std.Vec.drain_with(move live) { move t =>
+        let Live { pty: child, .. } = move t
+        let _ = pty.Pty.kill_and_close(move child)
+    }
+    std.sys.Poll.close(mut poller) catch { std.sys.IoError { .. } => () }
+}
+
+priv fn find(s: State, term_id: str) -> Option<u64> {
+    for i in 0..s.live.len_linear() { if s.live[i].id == term_id { return .Some(i) } }
+    .None
+}
+
+priv fn find_info(s: State, term_id: str) -> Option<u64> {
+    for i in 0..s.infos.len() { if s.infos[i].id == term_id { return .Some(i) } }
+    .None
+}
+
+/// Whether `term_id` is a terminal the app may still name. If not, says so.
+priv fn known(s: State, term_id: str, id: u64, out: std.sync.Sink<str>) -> bool {
+    if find_info(s, term_id) is .Some(_) { return true }
+    say(out, messages.err_line(.Some(id), messages.Fail.no_term("no terminal $term_id")))
+    false
+}
+
+/// Something happened, so programs may have ended: look again soon.
+priv fn stir(mut s: State, now: u64) {
+    s.check_gap = CHECK_MIN_NS
+    s.check_at = now + CHECK_MIN_NS
+}

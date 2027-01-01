@@ -1,0 +1,11 @@
+/// Which part of the code belongs to a pair of brackets.
+Package {
+    name: "code_blocks"
+    caps: []
+    deps: [
+        Dep { name: "messages", caps: [] }
+        Dep { name: "text_helpers", caps: [] }
+        Dep { name: "languages", caps: [] }
+        Dep { name: "syntax", source: .Blood }
+    ]
+}

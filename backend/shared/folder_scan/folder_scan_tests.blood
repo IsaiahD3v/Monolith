@@ -1,0 +1,10 @@
+/// A changed folder stands for everything in it.
+namespace folder_scan
+
+test "a changed folder stands for everything in it" {
+    let paths: Set<str> = Set.new<str>()
+    paths.insert("/p/src")
+    paths.insert("/p/a.txt")
+    assert is_changed(paths, "/p/src/deep/x.c") && is_changed(paths, "/p/src") && is_changed(paths, "/p/a.txt")
+    assert !is_changed(paths, "/p/src2/x.c") && !is_changed(paths, "/p/a.txt.bak") && !is_changed(paths, "/p")
+}

@@ -1,0 +1,28 @@
+/// Starts and stops the watching of one folder.
+namespace folder_watch
+
+/// Stops one `watch`. The watcher sleeps in the system until a file changes, with no timer, so to
+/// wake it `stop` makes a file in a private folder that it watches as well. Only `watch` makes that
+/// folder, so one that is never watched leaves nothing behind.
+pub struct Watcher {
+    priv stopped: std.sync.WaitFlag
+    priv bell: str
+}
+
+pub fn Watcher.new() -> Watcher needs { std.sys.Fs } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("monolith")
+    Watcher { stopped: std.sync.WaitFlag.new(), bell: "/tmp/monolith-watch-$pid-$nonce" }
+}
+
+/// Nothing is sent after this returns, and `watch` returns within moments.
+pub fn Watcher.stop(w: Watcher) needs { std.sys.Fs } {
+    w.stopped.notify_all()
+    let _ = try std.sys.write_text(std.path.join(w.bell, "stop"), "")
+}
+
+/// Call this when `watch` has returned.
+pub fn Watcher.free(move w: Watcher) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove_tree(w.bell)
+    let Watcher { stopped, .. } = move w
+    std.sync.WaitFlag.close(move stopped)
+}

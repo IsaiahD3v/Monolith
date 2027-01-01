@@ -1,0 +1,20 @@
+/// Keeps what macOS has beside a file's bytes, Finder tags for one, when it is saved.
+namespace files
+
+/// Copies metadata between open files. Only macOS has it; `program` and the tests provide it.
+pub shareable extern service AttributeSys {
+    @target(os = "macos")
+    fn fcopyfile(from: i32, to: i32, state: u64, flags: u32) -> i32 = "fcopyfile"
+}
+
+/// COPYFILE_ACL | COPYFILE_XATTR in <copyfile.h>. The mode stays as it is without COPYFILE_STAT.
+priv const ACL_AND_XATTR: u32 = 1 | 4
+
+/// Gives `to` the extended attributes and the ACL of the file at `from`, on macOS.
+/// What can't be copied is left out: saving the text matters more.
+priv fn keep_attributes(from: str, to: std.os.Fd) needs { std.sys.Fs, AttributeSys } {
+    if !(std.os.target() is .MacOs) { return }
+    let old = std.sys.Fs.open(from, .ReadNonBlock) catch { std.sys.IoError { .. } => return }
+    defer std.sys.Fs.close_quiet(move old)
+    let _ = AttributeSys.fcopyfile(old.borrow().raw_fd(), to.borrow().raw_fd(), 0, ACL_AND_XATTR)
+}

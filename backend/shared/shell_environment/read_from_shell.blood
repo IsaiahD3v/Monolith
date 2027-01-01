@@ -1,0 +1,94 @@
+/// Asks the user's own shell for its environment once, and does without when it doesn't answer.
+///
+/// The user's shell environment. An app started from Finder has a bare `PATH`, so the login shell
+/// is asked once for the environment it sets up.
+namespace shell_environment
+
+priv const MS: u64 = 1_000_000
+
+priv const ENV_LIMIT_NS: u64 = 5000 * MS
+
+/// Asks the user's shell. Blocks for up to 5 s, so call it off the main path. Never fails: without
+/// an answer it is `own`, the core's own environment, plus the usual tool folders.
+pub fn user_env(own: [(str, str)]) -> Vec<(str, str)> needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let env = ask_shell(login_shell(own)) ?? with_tool_dirs(own)
+    // These describe the shell that was asked, not the terminals to come.
+    env.retain { e => !(e.0 == "_" || e.0 == "SHLVL" || e.0 == "PWD" || e.0 == "OLDPWD") }
+    if (env_value(env, "LANG") ?? "").is_empty() { set_env(mut env, "LANG", if std.os.linux() { "C.UTF-8" } else { "en_US.UTF-8" }) }
+    env
+}
+
+/// The environment the core was started with. Only the main task can read it.
+pub fn own_env() -> Vec<(str, str)> needs { std.sys.Env } {
+    let env: Vec<(str, str)> = []
+    for e in std.sys.Env.vars_bytes() {
+        try { env.push((e.key.to_str()?, e.value.to_str()?)) } catch { std.Malformed { .. } => () }
+    }
+    env
+}
+
+priv fn with_tool_dirs(own: [(str, str)]) -> Vec<(str, str)> {
+    let path = env_value(own, "PATH") ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+    let have = path.split(":")
+    let dirs: Vec<str> = []
+    for d in ["/opt/homebrew/bin", "/usr/local/bin", "${env_value(own, "HOME") ?? ""}/.local/bin"] {
+        if !have.contains(d) { dirs.push(d.clone()) }
+    }
+    dirs.push(path)
+    let env = own.to_vec()
+    set_env(mut env, "PATH", std.text.join(dirs, ":"))
+    env
+}
+
+/// `shell -l -i -c`, printing the environment between two marks, because start-up files print too.
+priv fn ask_shell(shell: str) -> Option<Vec<(str, str)>> needs { std.sys.Process, std.sys.Clock } {
+    let stop = std.sys.Clock.now() + ENV_LIMIT_NS
+    let mark = "monolith-env-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    let cmd = std.sys.command(shell)
+    for a in ["-l", "-i", "-c", "printf %s '<$mark>'; /usr/bin/env -0; printf %s '</$mark>'"] { std.sys.arg(mut cmd, a) }
+    // Away from any project: tools such as direnv set things up for the folder a shell starts in.
+    cmd.cwd = "/"
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stderr = .Null
+    // Its own session: an interactive shell must not fight over the terminal of whoever started the core.
+    options.detached = true
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => return .None }
+    // The end mark ends the wait, not the end of output: start-up files may leave programs running.
+    let got = std.bytes.Bytes.new()
+    let env: Option<Vec<(str, str)>> = .None
+    while env.is_none() {
+        let now = std.sys.Clock.now()
+        if now >= stop { break }
+        let n = child.read_stdout_within(mut got, stop - now) catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { break }
+        env = between(got.view_of(), "<$mark>", "</$mark>")
+    }
+    if env.is_some() {
+        // Let it leave by itself; `abort` only cleans up after that.
+        let _ = child.wait_within(200 * MS) catch { std.sys.IoError { .. } => .None }
+    }
+    std.sys.IoChild.abort(move child)
+    env
+}
+
+/// The `NAME=value` entries between two marks, each ending in NUL. Values may hold newlines.
+priv fn between(b: [u8], from: str, to: str) -> Option<Vec<(str, str)>> {
+    // `find` answers the end of the range when there is nothing to find.
+    let first = std.bytes.find(b, 0, b.len, from)
+    if first == b.len { return .None }
+    let start = first + from.len()
+    let end = std.bytes.find(b, start, b.len, to)
+    if end == b.len { return .None }
+    let env: Vec<(str, str)> = []
+    let at = start
+    while at < end {
+        let stop = at
+        while stop < end && b[stop] != 0 { stop += 1 }
+        let entry = std.text.from_utf8_slice(b[at..stop]) ?? ""
+        let eq = entry.find("=") ?? 0
+        if eq > 0 { env.push((entry[0..eq].clone(), entry[eq + 1..entry.len()].clone())) }
+        at = stop + 1
+    }
+    if env.is_empty() { .None } else { .Some(env) }
+}

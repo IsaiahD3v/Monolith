@@ -1,0 +1,20 @@
+/// Makes any file name safe to put into a command, and safe to show.
+namespace run_code
+
+/// `s` as one shell word, quoted only when it has to be. For display.
+priv fn shell_word(s: str) -> str {
+    let plain = !s.is_empty()
+    for c in std.bytes.of_str(s) {
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c >= 128
+            || c == '.' || c == '_' || c == '-' || c == '+' || c == ',' || c == '@' || c == '/'
+        if !ok { plain = false }
+    }
+    if plain { s.clone() } else { "'${s.replace("'", "'\\''")}'" }
+}
+
+/// `s` on one line, without control characters that would act on a title or a terminal.
+priv fn printable(s: str) -> str {
+    let out = std.bytes.of_str(s)
+    for i in 0..out.len() { if out[i] < 32 || out[i] == 127 { out[i] = ' ' } }
+    std.text.from_utf8_lossy(out)
+}

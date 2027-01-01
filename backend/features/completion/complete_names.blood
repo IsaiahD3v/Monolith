@@ -1,0 +1,53 @@
+/// Answers `complete.names`: names from the text itself, from what the folder defines, and the language's own
+/// words. Asked once for a word; the app then narrows the list down by itself.
+namespace completion
+
+/// Names come from the open text too, so this works without a folder.
+pub fn complete(params_json: str, root: Option<str>, env: Vec<(str, str)>, changed: folder_scan.Changed, stop: std.sync.WaitFlag) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { messages.Fail } {
+    std.json.encode<Names>(complete_names(root, messages.decode<CompleteParams>(params_json)?, env, changed, stop))
+}
+
+/// `before` ends with `prefix`, at the cursor; `after` is what follows.
+@derive(std.Json) priv struct CompleteParams { path: str, language: str, prefix: str, before: str, after: str, limit: Option<u64> }
+
+@derive(std.Json) priv struct Name { name: str, kind: str }
+@derive(std.Json) priv struct Names { names: Vec<Name>, complete: bool }
+
+/// Fewer letters than this are in every file, so the folder isn't searched for them.
+priv const LEAST: u64 = 3
+
+priv fn complete_names(root: Option<str>, p: CompleteParams, env: [(str, str)], changed: folder_scan.Changed, stop: std.sync.WaitFlag) -> Names needs { std.sys.Fs, std.tasks.Tasks } {
+    let out = Names { names: [], complete: true }
+    let limit = p.limit ?? 200
+    if p.prefix.is_empty() || p.prefix.len() > 200 || p.before.len() + p.after.len() > messages.MAX_TEXT || text_helpers.has_word("text markdown", p.language) { return out }
+    let seen: Set<str> = Set.new<str>()
+    seen.insert(p.prefix.clone())
+
+    // The names in this text, the nearest first.
+    let near: Vec<Near> = []
+    let at: Map<str, u64> = Map.new<str, u64>()
+    collect(p.before, p.prefix, true, mut near, mut at)
+    collect(p.after, p.prefix, false, mut near, mut at)
+    near.sort_by { (a: Near, b: Near) -> Ordering => if a.far != b.far { a.far.cmp(b.far) } else { std.text.cmp(a.name, b.name) } }
+    for n in near {
+        if out.names.len() >= limit { out.complete = false; return out }
+        if seen.insert(n.name.clone()) { out.names.push(Name { name: n.name.clone(), kind: "word" }) }
+    }
+    // Then what the folder defines.
+    if root is .Some(r) && p.prefix.len() >= LEAST {
+        let found = defined_with(if r == "/" { "" } else { r.clone() }, p, env, changed, stop) catch { regex.Refused { .. } => folder_scan.Matches { matches: [], truncated: false, indexed: false } }
+        if found.truncated { out.complete = false }
+        let family = languages.family_of(p.language)
+        for m in found.matches {
+            if out.names.len() >= limit { out.complete = false; break }
+            if languages.family_of(languages.language_id(m.hit.rel, "")) != family { continue }
+            let name = name_at(m.hit.preview, m.hit.preview_column)
+            if name.len() > p.prefix.len() && seen.insert(name.clone()) { out.names.push(Name { name, kind: m.kind.clone() }) }
+        }
+    }
+    for w in keywords(p.language).split(" ") {
+        if out.names.len() >= limit { break }
+        if w.len() > p.prefix.len() && begins(w, p.prefix) && seen.insert(w.clone()) { out.names.push(Name { name: w.clone(), kind: "keyword" }) }
+    }
+    out
+}

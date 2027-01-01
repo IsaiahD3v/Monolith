@@ -1,0 +1,50 @@
+/// Decides when the open folder gets a new index, and has another process build it.
+namespace program
+
+/// Runs `monolith-core --index ROOT`, one at a time, whenever a folder is sent to `to_index`.
+priv fn build_indexes(c: Core) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    loop {
+        let s = c.to_index.recv() catch { _ => return }
+        s.with { f =>
+            while !f.ready.wait_timeout(3600000000000) {}
+            wait_for_quiet(c, f)
+            let now = std.sys.Clock.now()
+            if (c.index.with { mut x => x.begin(f.turn, now) }) {
+                let good = build_index(c, f) catch { e => { std.sys.Stdio.eprintln("index: $e"); false } }
+                c.index.with { mut x => x.end(f.turn, good) }
+            }
+        }
+        end_folder(move s)
+    }
+}
+
+/// Waits until nothing changed for half a second, but at most 10 s.
+priv fn wait_for_quiet(c: Core, f: Folder) needs { std.sys.Clock } {
+    for _ in 0..20 {
+        let at = c.index.with { mut x => x.changed_at }
+        if at == 0 || std.sys.Clock.now() - at > 500000000 || f.closed.wait_timeout(500000000) { return }
+    }
+}
+
+priv fn build_index(c: Core, f: Folder) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    cmd.args = ["--index", f.root.clone(), ATTACHED]
+    // The child leaves when this pipe closes, so it can't outlive a core that crashed.
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+    let pid = child.pid().to_u64()
+    if !(c.index.with { mut x => x.runs_as(f.turn, pid) }) {
+        child.abort()
+        return false
+    }
+    defer child.abort()
+    loop {
+        if child.wait_within(3600000000000)? is .Some(exit) { return exit is .Code(0) }
+    }
+}
+
+/// Asks for a new index when the one there is has become old.
+fn Core.refresh_index(c: Core) needs { std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if !(c.index.with { mut x => x.wants_build(now) }) { return }
+    c.folder.with { mut f => if f is .Some(s) { hand_over(c.to_index, s.share()) } }
+}

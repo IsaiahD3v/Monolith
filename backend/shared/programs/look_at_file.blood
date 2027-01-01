@@ -1,0 +1,34 @@
+/// What a file is, its first line, and the text of a small one.
+namespace programs
+
+/// What `path` is, following links; nothing when it isn't there.
+pub fn file_stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try { Option.Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?) } catch { std.sys.IoError { .. } => Option.None }
+}
+
+/// The start of a file's first line, or "" when there is none to read.
+pub fn first_line_of(path: str) -> str needs { std.sys.Fs } {
+    let .Some(st) = file_stat(path) else { return "" }
+    if !(st.kind is .File) { return "" }
+    let head: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.read_at(fd, 0, 1000, mut head)?
+    } catch { std.sys.IoError { .. } => { return "" } }
+    let b = head.view_of()
+    let from: u64 = if b.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 }
+    let to = b.find_byte(from, b.len(), '\n')
+    std.text.from_utf8_lossy(b[from..to]).trim()
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    if file_stat(path) is .Some(st) { st.kind is .Dir } else { false }
+}
+
+/// The text of a settings file, or nothing if it is missing or large.
+pub fn small_file(path: str) -> str needs { std.sys.Fs } {
+    let .Some(st) = file_stat(path) else { return "" }
+    if !(st.kind is .File) || st.len > 262144 { return "" }
+    std.sys.Fs.read_text(path) ?? ""
+}

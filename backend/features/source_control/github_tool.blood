@@ -1,0 +1,87 @@
+/// GitHub's own tool, `gh`: where it is, and asking it something. It keeps the user's sign-in in the keychain of
+/// macOS. Monolith never sees a password or a token: nothing here asks for one or reads one.
+namespace source_control
+
+/// On the PATH, or where an installer puts it.
+priv fn find_gh(env: [(str, str)]) -> Option<str> needs { std.sys.Fs } { find_tool("gh", env) }
+priv fn find_brew(env: [(str, str)]) -> Option<str> needs { std.sys.Fs } { find_tool("brew", env) }
+
+priv fn find_tool(name: str, env: [(str, str)]) -> Option<str> needs { std.sys.Fs } {
+    if programs.which(name, env) is .Some(at) { return .Some(at) }
+    if programs.kept(name, env, "brew install $name") is .Some(at) { return .Some(at) }
+    for at in ["/opt/homebrew/bin/$name", "/usr/local/bin/$name"] { if programs.is_program(at) { return .Some(at.clone()) } }
+    .None
+}
+
+/// `gh` as something to run. It works in the home folder, so that no opened folder has a say in it.
+priv fn gh(env: Vec<(str, str)>) -> Git needs { std.sys.Fs } fails { messages.Fail } {
+    let .Some(program) = find_gh(env) else { fail messages.Fail.new("no_gh", "GitHub’s own tool, gh, isn’t installed") }
+    let home = text_helpers.env_value(env, "HOME").clone()
+    Git { program, env: env.clone(), folder: if home.starts_with("/") { home } else { "/" }, calm: [] }
+}
+
+priv const ASK_LIMIT_NS: u64 = 60_000_000_000
+priv const QUIET: [(str, str); 3] = [("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("NO_COLOR", "1")]
+
+priv fn ask(tool: Git, args: [str]) -> str needs { std.sys.Process } fails { messages.Fail } {
+    let said = run(tool, "GitHub’s tool", args, "", QUIET, ASK_LIMIT_NS)?
+    if said.status is .Code(0) { return said.stdout.clone() }
+    fail explain(said)
+}
+
+/// Settings for one `git` command that let whoever is signed in with `gh` in. Without a sign-in there, Git uses what
+/// it finds itself, as in a terminal.
+priv fn as_signed_in(g: Git) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(program) = find_gh(g.env) else { return [] }
+    if program.contains("'") || !is_signed_in(program, g.env) { return [] }
+    // The empty one first takes away the others: an old password in the keychain would be tried before.
+    ["-c", "credential.https://github.com.helper=", "-c", "credential.https://github.com.helper=!'$program' auth git-credential"]
+}
+
+/// Asks nobody but this Mac. What `gh` prints here is the token itself, so it goes nowhere.
+priv fn is_signed_in(program: str, env: [(str, str)]) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in ["auth", "token", "--hostname", "github.com"] { std.sys.arg(mut cmd, a) }
+    cmd.cwd = "/"
+    cmd.env = .Some(env.to_vec().map { e => "${e.0}=${e.1}" })
+    cmd.timeout_ns = 10_000_000_000
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Null
+    options.stderr = .Null
+    options.own_group = true
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => return false }
+    let end = child.wait() catch { std.sys.IoError { .. } => return false }
+    end is .Code(0)
+}
+
+/// "owner/name" in the address of a server, if that is GitHub.
+priv fn github_name(address: str) -> Option<str> {
+    let parts = address.split("@github.com/")
+    // With a name, or a name and a password, before it.
+    if parts.len() == 2 && address.starts_with("https://") && !parts[0][8..parts[0].len()].contains("/") { return github_name("https://github.com/${parts[1]}") }
+    for start in ["https://github.com/", "https://www.github.com/", "http://github.com/", "git@github.com:", "ssh://git@github.com/", "git://github.com/"] {
+        if !address.starts_with(start) { continue }
+        let name = address[start.len()..address.len()].clone()
+        if name.ends_with("/") { name = name[0..name.len() - 1].clone() }
+        if name.ends_with(".git") { name = name[0..name.len() - 4].clone() }
+        return if is_repository(name) { .Some(name) } else { .None }
+    }
+    .None
+}
+
+/// Only what GitHub allows in "owner/name", so that it can't be an option, a path or another address.
+priv fn is_repository(name: str) -> bool {
+    let parts = name.split("/")
+    parts.len() == 2 && is_word(parts[0]) && is_word(parts[1])
+}
+
+priv fn is_word(s: str) -> bool {
+    let b: [u8] = s
+    if b.len == 0 || b.len > 100 || s.starts_with("-") || s == "." || s == ".." { return false }
+    for c in b {
+        let fits = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+        if !fits { return false }
+    }
+    true
+}

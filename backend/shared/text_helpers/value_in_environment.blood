@@ -1,0 +1,8 @@
+/// One value of an environment that is kept as a list of names and values.
+namespace text_helpers
+
+/// The value of `name` in `env`, `""` when it isn't there.
+pub fn env_value(env: [(str, str)], name: str) -> str {
+    for (k, v) in env { if k == name { return v.clone() } }
+    ""
+}
