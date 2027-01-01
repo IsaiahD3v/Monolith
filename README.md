@@ -5,6 +5,13 @@
 # Monolith
 
 A code editor for that stays out of your way
+<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/270b2917-1b23-49fe-8046-c6abb579a0c4" />
+<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/8c2865a4-3cc1-4016-9747-d9bd4c3e2695" />
+<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/20ee3859-27a2-4b3b-b363-5d8afdeeba86" />
+<img width="379" height="293" alt="image" src="https://github.com/user-attachments/assets/dae250d5-e489-4829-8deb-50b406ceb790" />
+
+
+
 
 Monolith is a lightweight debloated code editor built with clean ui and agents in mind
 built on with [blood lang ](https://github.com/anomalyco/blood) the objective is to have
