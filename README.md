@@ -99,14 +99,14 @@ It uses Modular Split-Process Architecture :p
 
 ## Status
 
-NONE- it was meant for personal use only. it is perfect if you have classes in which you experiment 
-with single of few code files at once and to test algorithms in class on a limited hardware. never
+NONE- it was meant for personal use only.  It is perfect if you have classes in which you experiment 
+with single or few code files at once and to test algorithms on limited hardware. Never
 found a code editor that matched the looks and vibes of what I desired.
 
-its also very early on, it is still growing. It works, but it hasn't been designed for daily
+It’s also very early on; It works, but it hasn't been designed for daily
 use yet, so keep your projects in GitHub or somewhere else.
 
-I also wanted to do something open source therefore it came to life 
+I also wanted to do something open source, therefore it came to life.
 (is this open source? I hope It is)
 
 you can do whatever with this repo, if you want to contribute to it and help me say I have done 
