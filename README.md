@@ -27,11 +27,6 @@ Monolith was made for the idea of:
 open a file -> write code -> run it -> repeat. 
 for people who don't need a cockpit or cockpilot to do it.
 
-
-
-<img width="2560" height="1600" alt="Pasted2026-12-31at10 42 54pm-ezgif com-speed-2" src="https://github.com/user-attachments/assets/965d6ff5-c246-4519-932b-75080d243272" />
-
-
 ## The idea
 
 - Simple. The code is the page. Everything else can be hidden.
@@ -41,6 +36,9 @@ for people who don't need a cockpit or cockpilot to do it.
 - Only what helps. If a tool would get between you and the code, it stays out.
   thats under my own vision tho
 - Inspired on Apple Pages look-
+
+<img width="1280" height="800" alt="Pasted2026-12-31at10 42 54pm-ezgif com-speed-2" src="https://github.com/user-attachments/assets/965d6ff5-c246-4519-932b-75080d243272" />
+
 
 ## What it does
 
