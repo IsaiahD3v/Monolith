@@ -19,16 +19,6 @@ decent UI. its also meant to stay out of your way.
 </div>
 
 
-Monolith is a lightweight code editor built with clean ui and agents in mind
-built with [blood lang ](https://github.com/anomalyco/blood) the objective is to have
-it running while consuming the least system resources possible while providing minimaly
-decent UI.
-
-<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/270b2917-1b23-49fe-8046-c6abb579a0c4" />
-<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/8c2865a4-3cc1-4016-9747-d9bd4c3e2695" />
-<img width="1280" height="800" alt="image" src="https://github.com/user-attachments/assets/20ee3859-27a2-4b3b-b363-5d8afdeeba86" />
-<img width="379" height="293" alt="image" src="https://github.com/user-attachments/assets/dae250d5-e489-4829-8deb-50b406ceb790" />
-
 differently than vscode zed and the nice jet brains IDES, Monolith is meant to be clean 
 with only the features one would need to do the job, (simple ones) so it doesn't require 
 set up time that might be a distraction.
@@ -36,6 +26,11 @@ set up time that might be a distraction.
 Monolith was made for the idea of: 
 open a file -> write code -> run it -> repeat. 
 for people who don't need a cockpit or cockpilot to do it.
+
+
+
+<img width="2560" height="1600" alt="Pasted2026-12-31at10 42 54pm-ezgif com-speed-2" src="https://github.com/user-attachments/assets/965d6ff5-c246-4519-932b-75080d243272" />
+
 
 ## The idea
 
