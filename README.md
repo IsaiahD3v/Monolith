@@ -78,8 +78,8 @@ spacing and colours. Leave it off and you'll never see any of it.
 - Xcode command line tools (no need for Xcode just the Apples command line tools)
 - Blood 0.0.28.
   
-    git clone https://github.com/IsaiahD3v/mono.git
-    cd mono
+    git clone https://github.com/IsaiahD3v/OpenMonolith.git
+    cd OpenMonolith
     scripts/build-app.sh
     open build/Monolith.app
 
@@ -134,6 +134,6 @@ I also wanted to do something open source, therefore it came to life.
 (is this open source? I hope It is)
 
 you can do whatever with this repo, if you want to contribute to it and help me say I have done 
-something minimal for opensource you can submit a pr or find me at this [email](isaias.silva2@estudante.ifms.edu.br)
+something minimal for opensource you can submit a pr or find me at this [email](mailto:isaias.silva2@estudante.ifms.edu.br)
 
 and no idk what I am doing
